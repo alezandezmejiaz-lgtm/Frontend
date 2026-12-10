@@ -1,0 +1,101 @@
+<ion-content [class.nativo]="nativo" [fullscreen]="true">
+  <main class="acceso" [class.acceso--nativo]="nativo">
+    <div class="tarjeta">
+      <div class="tarjeta__imagen" aria-hidden="true">
+        <img src="assets/imagenes/logo-licoreria-junin-currinchero.png" alt="" />
+      </div>
+      <div class="tarjeta__contenido">
+        <header class="marca">
+          <img class="marca__logo" src="assets/imagenes/logo-licoreria-junin-currinchero.png" alt="Logotipo de Licorería Junín Currinchero" />
+          <p class="marca__nombre">Licorería Junín Currinchero</p>
+        </header>
+        <p class="eyebrow">TIENDA · USUARIO</p>
+        <h1>{{ modo() === 'inicio' ? 'Bienvenido de nuevo' : 'Crear cuenta' }}</h1>
+        <p class="subtitulo">Accede a tu cuenta de Licorería Junín Currinchero.</p>
+
+        <form [formGroup]="formulario" (ngSubmit)="enviar()" novalidate>
+          @if (modo() === 'registro') {
+            <div class="campo">
+              <label for="acceso-nombre">Nombre</label>
+              <input id="acceso-nombre" type="text" formControlName="nombre" maxlength="150" autocomplete="name" [attr.aria-invalid]="!!error('nombre')" [attr.aria-describedby]="error('nombre') ? 'error-nombre' : null" />
+              @if (error('nombre'); as mensaje) { <p id="error-nombre" class="error" role="alert">{{ mensaje }}</p> }
+            </div>
+            <div class="campo">
+              <label for="acceso-nacimiento">Fecha de nacimiento</label>
+              <input id="acceso-nacimiento" type="date" formControlName="nacimiento" [attr.aria-invalid]="!!error('nacimiento')" [attr.aria-describedby]="error('nacimiento') ? 'error-nacimiento' : null" />
+              @if (error('nacimiento'); as mensaje) { <p id="error-nacimiento" class="error" role="alert">{{ mensaje }}</p> }
+            </div>
+          }
+
+          <div class="campo">
+            <label for="acceso-correo">Correo electrónico</label>
+            <input id="acceso-correo" type="email" formControlName="correo" placeholder="Tu correo electrónico" maxlength="150" autocomplete="email" inputmode="email" [attr.aria-invalid]="!!error('correo')" [attr.aria-describedby]="error('correo') ? 'error-correo' : null" />
+            @if (error('correo'); as mensaje) { <p id="error-correo" class="error" role="alert">{{ mensaje }}</p> }
+          </div>
+
+          @if (modo() === 'registro') {
+            <div class="campo">
+              <label for="acceso-telefono">Teléfono</label>
+              <input id="acceso-telefono" type="tel" formControlName="telefono" maxlength="20" autocomplete="tel" inputmode="tel" [attr.aria-invalid]="!!error('telefono')" [attr.aria-describedby]="error('telefono') ? 'error-telefono' : null" />
+              @if (error('telefono'); as mensaje) { <p id="error-telefono" class="error" role="alert">{{ mensaje }}</p> }
+            </div>
+          }
+
+          <div class="campo">
+            <label for="acceso-contrasena">Contraseña</label>
+            <div class="contrasena">
+              <input id="acceso-contrasena" [type]="visible() ? 'text' : 'password'" formControlName="contrasena" [attr.autocomplete]="modo() === 'registro' ? 'new-password' : 'current-password'" [attr.aria-invalid]="!!error('contrasena')" [attr.aria-describedby]="error('contrasena') ? 'error-contrasena' : null" />
+              <button type="button" class="contrasena__alternar" (click)="visible.set(!visible())">{{ visible() ? 'Ocultar contraseña' : 'Mostrar contraseña' }}</button>
+            </div>
+            @if (error('contrasena'); as mensaje) { <p id="error-contrasena" class="error" role="alert">{{ mensaje }}</p> }
+          </div>
+
+          @if (modo() === 'registro') {
+            <div class="terminos">
+              <label for="acceso-terminos"><input id="acceso-terminos" type="checkbox" formControlName="terminos" [attr.aria-invalid]="!!error('terminos')" aria-describedby="ayuda-terminos error-terminos" />Aceptar términos y condiciones</label>
+              <p id="ayuda-terminos" class="ayuda">El texto de los términos aún no está disponible.</p>
+              @if (error('terminos'); as mensaje) { <p id="error-terminos" class="error" role="alert">{{ mensaje }}</p> }
+            </div>
+          }
+
+          <button type="submit" class="principal" [disabled]="procesando()">{{ procesando() ? 'Procesando · no enviar de nuevo' : modo() === 'inicio' ? 'Iniciar sesión' : 'Crear cuenta' }}</button>
+        </form>
+
+        @if (aviso() === 'desconectado') {
+          <div class="aviso aviso--error" role="status">
+            <strong>No se puede conectar</strong>
+            <p>Comprueba la conexión e inténtalo de nuevo cuando sea seguro.</p>
+            <button type="button" (click)="reintentar()">Reintentar</button>
+          </div>
+        } @else if (aviso() === 'inicio') {
+          <div class="aviso" role="status">
+            <p>Demostración visual: todavía no se comprueban tus credenciales.</p>
+            <button type="button" (click)="verTienda()">Ver la tienda de demostración</button>
+          </div>
+        } @else if (aviso() === 'registro') {
+          <div class="aviso" role="status">Demostración visual: no se creó ninguna cuenta ni se enviaron tus datos.</div>
+        }
+
+        <nav class="enlaces" aria-label="Opciones de acceso">
+          <button type="button" (click)="cambiarModo(modo() === 'inicio' ? 'registro' : 'inicio')">{{ modo() === 'inicio' ? 'Crear una cuenta' : 'Ya tengo cuenta' }}</button>
+          <button type="button" (click)="abrirRecuperacion($event)">Recuperación de contraseña</button>
+        </nav>
+        <p class="nota">Vista de demostración: no uses datos personales reales.</p>
+      </div>
+    </div>
+  </main>
+
+  <dialog #recuperacion class="dialogo" aria-labelledby="titulo-recuperacion" aria-describedby="detalle-recuperacion" (close)="restaurarFoco()">
+    <div class="dialogo__cabecera">
+      <h2 id="titulo-recuperacion">Recuperar contraseña</h2>
+      <button type="button" (click)="cerrarRecuperacion()">Cerrar ×</button>
+    </div>
+    <p id="detalle-recuperacion">La recuperación de contraseña aún no está disponible. No se envía ningún correo ni se cambia la contraseña.</p>
+  </dialog>
+
+  @if (revelacion()) {
+    <div class="revelacion" role="status" aria-label="Cargando Currinchero">
+      <strong>CURRINCHERO</strong>
+    </div>
+  }
+</ion-content>

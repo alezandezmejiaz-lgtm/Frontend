@@ -1,0 +1,6 @@
+.tarjeta__imagen img{width:220px;max-width:60%;height:auto}
+.dialogo{width:min(680px,90%);border:0;border-radius:12px;color:#16253a}.dialogo::backdrop{background:#16253a99}.dialogo__cabecera{display:flex;align-items:center;justify-content:space-between}.dialogo button{min-width:44px;min-height:44px}
+.revelacion{position:fixed;inset:0;z-index:1000;background:#000;display:grid;place-items:center}.revelacion strong{color:#c62828;font-size:clamp(28px,9vw,72px);letter-spacing:.08em}@media(prefers-reduced-motion:no-preference){.revelacion strong{animation:revelar 3s ease both}}@keyframes revelar{0%{opacity:0;transform:scale(.85)}35%,100%{opacity:1;transform:none}}
+@media(max-width:700px){.acceso{padding:16px}.tarjeta{display:block}.tarjeta__imagen{display:none}.tarjeta__contenido{padding:24px}.marca{align-items:center;text-align:center}}
+:host(.acceso-nativo){padding-top:max(env(safe-area-inset-top),24px);padding-bottom:max(env(safe-area-inset-bottom),50px);box-sizing:border-box;background:#fff}
+.acceso--nativo{display:block;padding:0 env(safe-area-inset-right) 32px env(safe-area-inset-left);background:#fff}.acceso--nativo .tarjeta{display:block;width:100%;border-radius:0;box-shadow:none}.acceso--nativo .tarjeta__imagen{display:none}.acceso--nativo .marca{align-items:center;text-align:center;gap:8px;margin-bottom:24px}

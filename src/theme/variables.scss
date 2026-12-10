@@ -1,2 +1,49 @@
 // For information on how to create your own theme, please refer to:
 // https://ionicframework.com/docs/theming/
+
+:root {
+  --cc-brand-red: #c62828;
+  --cc-brand-blue: #1565c0;
+  --cc-brand-yellow: #f9a825;
+  --cc-surface: #ffffff;
+  --cc-background: #f8f9fa;
+  --cc-text: #171717;
+  --cc-text-secondary: #526175;
+  --cc-border: #dce3eb;
+  --cc-control-border: #778497;
+  --cc-success: #2e7d32;
+  --cc-warning: #ef6c00;
+  --cc-warning-text: #a84c00;
+  --cc-pending: #925700;
+  --cc-ai: #7b1fa2;
+  --cc-critical: #d84315;
+  --cc-teal: #00897b;
+  --cc-olive: #9e9d24;
+  --cc-splash: #000000;
+  --cc-success-bg: #e8f5e9;
+  --cc-info-bg: #e3edf8;
+  --cc-pending-bg: #fff4d6;
+  --cc-error-bg: #fdebec;
+  --cc-warning-bg: #fff1e3;
+  --cc-ai-bg: #f3e5f5;
+  --cc-inactive-bg: #eef1f5;
+  --cc-red-hover: #a91e1e;
+  --cc-red-pressed: #8f1919;
+  --cc-blue-hover: #11539f;
+  --cc-blue-pressed: #0c4382;
+  --cc-font: Inter, system-ui, -apple-system, sans-serif;
+  --cc-space-1: 4px;
+  --cc-space-2: 8px;
+  --cc-space-3: 12px;
+  --cc-space-4: 16px;
+  --cc-space-6: 24px;
+  --cc-space-8: 32px;
+  --cc-radius-sm: 6px;
+  --cc-radius: 12px;
+  --cc-target: 48px;
+  --cc-focus: 3px solid var(--cc-brand-blue);
+  --cc-action: var(--cc-brand-red);
+  --cc-link: var(--cc-brand-blue);
+  --cc-error: var(--cc-brand-red);
+  --cc-on-action: var(--cc-surface);
+}
