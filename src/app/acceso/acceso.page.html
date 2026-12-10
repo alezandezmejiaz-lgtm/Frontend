@@ -61,26 +61,20 @@
           <button type="submit" class="principal" [disabled]="procesando()">{{ procesando() ? 'Procesando · no enviar de nuevo' : modo() === 'inicio' ? 'Iniciar sesión' : 'Crear cuenta' }}</button>
         </form>
 
-        @if (aviso() === 'desconectado') {
+        @if (aviso() === 'No se puede conectar') {
           <div class="aviso aviso--error" role="status">
             <strong>No se puede conectar</strong>
-            <p>Comprueba la conexión e inténtalo de nuevo cuando sea seguro.</p>
+            <p>Comprueba la conexión y vuelve a introducir tu contraseña para reintentar.</p>
             <button type="button" (click)="reintentar()">Reintentar</button>
           </div>
-        } @else if (aviso() === 'inicio') {
-          <div class="aviso" role="status">
-            <p>Demostración visual: todavía no se comprueban tus credenciales.</p>
-            <button type="button" (click)="verTienda()">Ver la tienda de demostración</button>
-          </div>
-        } @else if (aviso() === 'registro') {
-          <div class="aviso" role="status">Demostración visual: no se creó ninguna cuenta ni se enviaron tus datos.</div>
+        } @else if (aviso()) {
+          <div class="aviso" role="status">{{ aviso() }}</div>
         }
 
         <nav class="enlaces" aria-label="Opciones de acceso">
           <button type="button" (click)="cambiarModo(modo() === 'inicio' ? 'registro' : 'inicio')">{{ modo() === 'inicio' ? 'Crear una cuenta' : 'Ya tengo cuenta' }}</button>
           <button type="button" (click)="abrirRecuperacion($event)">Recuperación de contraseña</button>
         </nav>
-        <p class="nota">Vista de demostración: no uses datos personales reales.</p>
       </div>
     </div>
   </main>
@@ -95,7 +89,11 @@
 
   @if (revelacion()) {
     <div class="revelacion" role="status" aria-label="Cargando Currinchero">
-      <strong>CURRINCHERO</strong>
+      @if (!movimientoReducido && !gifFallo()) {
+        <img src="assets/acceso/revelacion-currinchero.gif" alt="" (error)="gifFallo.set(true)" />
+      } @else {
+        <strong>CURRINCHERO</strong>
+      }
     </div>
   }
 </ion-content>

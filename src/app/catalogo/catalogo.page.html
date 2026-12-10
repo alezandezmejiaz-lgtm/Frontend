@@ -1,0 +1,13 @@
+<ion-content [fullscreen]="true">
+  <main class="catalogo-pagina">
+    <nav aria-label="Navegación del catálogo">
+      <a routerLink="/home">Volver al inicio</a>
+    </nav>
+    <h1 class="catalogo-pagina__titulo">Catálogo de Licorería Junín Currinchero</h1>
+    <app-catalogo-explorador
+      [estado]="estado()"
+      [productos]="productos()"
+      (reintentarSolicitado)="cargarCatalogo()"
+    />
+  </main>
+</ion-content>

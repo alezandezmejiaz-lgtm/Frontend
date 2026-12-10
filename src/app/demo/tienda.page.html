@@ -1,0 +1,83 @@
+<ion-content [fullscreen]="true">
+  <main>
+    <header>
+      <img src="assets/imagenes/logo-licoreria-junin-currinchero.png" alt="Licorería Junín Currinchero" />
+      <button type="button" class="enlace" (click)="verCatalogo()">Catálogo</button>
+      <button type="button" class="enlace" (click)="vista.set('carrito')">Carrito ({{ unidades() }})</button>
+      <button type="button" class="enlace" (click)="cerrarSesion()">Cerrar sesión</button>
+    </header>
+    <p class="aviso">Datos de demostración · venta solo a mayores de 18 años</p>
+
+    @if (vista() === 'catalogo') {
+      <form (submit)="$event.preventDefault(); cargar(buscador.value)">
+        <input #buscador type="search" placeholder="Buscar productos" aria-label="Buscar productos" />
+        <button type="submit">Buscar</button>
+      </form>
+      <nav aria-label="Categorías">
+        @for (c of categorias(); track c) {
+          <button type="button" class="chip" [class.activa]="categoria() === c" (click)="categoria.set(c)">
+            {{ c }}
+          </button>
+        }
+      </nav>
+
+      @switch (estado()) {
+        @case ('cargando') {
+          <p role="status">Cargando catálogo…</p>
+        }
+        @case ('error') {
+          <div class="error" role="alert">
+            <p>{{ mensaje() }}</p>
+            <button type="button" (click)="cargar('')">Reintentar</button>
+          </div>
+        }
+        @default {
+          @if (visibles().length === 0) {
+            <p role="status">No existen resultados.</p>
+          }
+          <section class="rejilla">
+            @for (p of visibles(); track p.id) {
+              <article>
+                <img [src]="imagenDe(p)" [alt]="p.nombre" />
+                <h2>{{ p.nombre }}</h2>
+                <p>{{ p.categoria }} · {{ p.presentacion }}</p>
+                <strong>USD {{ p.precio.toFixed(2) }}</strong>
+                <button
+                  type="button"
+                  [disabled]="!p.disponible || cantidadDe(p.id) >= p.stock"
+                  (click)="cambiar(p, 1)"
+                >
+                  {{ p.disponible ? 'Agregar' : 'Agotado' }}
+                </button>
+              </article>
+            }
+          </section>
+        }
+      }
+    } @else {
+      <h1>Carrito</h1>
+      @for (l of carrito(); track l.producto.id) {
+        <div class="linea">
+          <span>{{ l.producto.nombre }} · USD {{ l.producto.precio.toFixed(2) }}</span>
+          <button type="button" aria-label="Disminuir" (click)="cambiar(l.producto, -1)">−</button>
+          <b>{{ l.cantidad }}</b>
+          <button
+            type="button"
+            aria-label="Aumentar"
+            [disabled]="l.cantidad >= l.producto.stock"
+            (click)="cambiar(l.producto, 1)"
+          >
+            +
+          </button>
+          <button type="button" class="enlace" (click)="eliminar(l.producto.id)">Eliminar</button>
+        </div>
+      } @empty {
+        <p>El carrito está vacío.</p>
+      }
+      @if (carrito().length) {
+        <p class="total">Unidades: {{ unidades() }} · Subtotal: USD {{ subtotal().toFixed(2) }}</p>
+        <button type="button" (click)="vaciar()">Vaciar carrito</button>
+      }
+    }
+  </main>
+</ion-content>

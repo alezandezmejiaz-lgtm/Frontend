@@ -1,0 +1,144 @@
+<section class="catalogo" aria-labelledby="catalogo-titulo">
+  <header class="catalogo__cabecera">
+    <h2 id="catalogo-titulo">Catálogo y búsqueda</h2>
+    @if (estado === 'sin-servicio') {
+      <p>La consulta de productos no está disponible en este momento.</p>
+    } @else {
+      <p>Explora los productos disponibles para consultar. La disponibilidad y el precio se confirman al comprar.</p>
+    }
+  </header>
+
+  @if (estado === 'cargando') {
+    <div class="catalogo__mensaje" role="status" aria-live="polite">
+      <h3>Cargando catálogo</h3>
+      <p>Espera mientras se consultan los productos.</p>
+    </div>
+  } @else if (estado === 'sin-servicio') {
+    <div class="catalogo__mensaje" role="status">
+      <h3>Catálogo no disponible</h3>
+      <p>Todavía no podemos mostrar productos, precios ni disponibilidad. Inténtalo más tarde.</p>
+    </div>
+  } @else if (estado === 'error') {
+    <div class="catalogo__mensaje" role="alert">
+      <h3>No se pudo cargar el catálogo</h3>
+      <p>Comprueba tu conexión e inténtalo de nuevo.</p>
+      <ion-button type="button" (click)="reintentarSolicitado.emit()">Reintentar carga</ion-button>
+    </div>
+  } @else if (productos.length === 0) {
+    <div class="catalogo__mensaje" role="status">
+      <h3>Aún no hay productos para mostrar</h3>
+      <p>Vuelve más tarde para consultar el catálogo.</p>
+    </div>
+  } @else {
+    <div class="catalogo__controles" role="group" aria-label="Buscar, filtrar y ordenar productos">
+      <div class="catalogo__campo catalogo__campo--buscar">
+        <label for="catalogo-busqueda">Buscar por nombre o palabra clave</label>
+        <input
+          id="catalogo-busqueda"
+          type="search"
+          name="busqueda"
+          autocomplete="off"
+          [ngModel]="busqueda"
+          (ngModelChange)="busqueda = $event; actualizarFiltros()"
+        />
+      </div>
+      <div class="catalogo__campo">
+        <label for="catalogo-categoria">Categoría</label>
+        <select
+          id="catalogo-categoria"
+          name="categoria"
+          [ngModel]="categoria"
+          (ngModelChange)="categoria = $event; actualizarFiltros()"
+        >
+          <option value="">Todas las categorías</option>
+          @for (opcion of categorias; track opcion) {
+            <option [value]="opcion">{{ opcion }}</option>
+          }
+        </select>
+      </div>
+      <div class="catalogo__campo">
+        <label for="catalogo-disponibilidad">Disponibilidad</label>
+        <select
+          id="catalogo-disponibilidad"
+          name="disponibilidad"
+          [ngModel]="disponibilidad"
+          (ngModelChange)="disponibilidad = $event; actualizarFiltros()"
+        >
+          <option value="todos">Todos</option>
+          <option value="disponibles">Solo disponibles</option>
+        </select>
+      </div>
+      <div class="catalogo__campo">
+        <label for="catalogo-orden">Ordenar por</label>
+        <select
+          id="catalogo-orden"
+          name="orden"
+          [ngModel]="orden"
+          (ngModelChange)="orden = $event; actualizarFiltros()"
+        >
+          <option value="original">Orden del catálogo</option>
+          <option value="precio-asc">Menor precio</option>
+          <option value="precio-desc">Mayor precio</option>
+        </select>
+      </div>
+    </div>
+
+    @if (procesando) {
+      <div class="catalogo__mensaje" role="status" aria-live="polite">
+        <h3>Procesando catálogo</h3>
+        @if (modoProcesamiento === 'hilo') {
+          <p>Filtrando en el dispositivo: {{ progreso }} %</p>
+          <progress [value]="progreso" max="100" aria-label="Progreso del filtrado"></progress>
+        } @else {
+          <p>Filtrando en segundo plano.</p>
+          <progress aria-label="Filtrado en segundo plano"></progress>
+        }
+      </div>
+    } @else {
+      <p class="catalogo__total" role="status" aria-live="polite">
+        {{ resultados.length }} {{ resultados.length === 1 ? 'producto encontrado' : 'productos encontrados' }}
+      </p>
+    }
+
+    @if (!procesando && resultados.length === 0) {
+      <div class="catalogo__mensaje" role="status">
+        <h3>No hay coincidencias</h3>
+        <p>Prueba otra búsqueda o restablece los filtros.</p>
+        <button class="catalogo__restablecer" type="button" (click)="restablecerFiltros()">Restablecer filtros</button>
+      </div>
+    } @else if (!procesando) {
+      <ul class="catalogo__lista" aria-label="Productos del catálogo">
+        @for (producto of resultados.slice(0, mostrados); track producto.id) {
+          <li class="catalogo__producto">
+            @if (producto.imagenUrl && imagenesFallidas.get(producto.id) !== producto.imagenUrl) {
+              <img
+                class="catalogo__imagen"
+                [src]="producto.imagenUrl"
+                [alt]="'Fotografía de ' + producto.nombre"
+                loading="lazy"
+                (error)="registrarImagenFallida(producto)"
+              />
+            } @else {
+              <p class="catalogo__sin-imagen">Imagen no disponible</p>
+            }
+            <div class="catalogo__contenido">
+              <p class="catalogo__categoria">{{ producto.categoria }}</p>
+              <h3>{{ producto.nombre }}</h3>
+              <p class="catalogo__descripcion">{{ producto.descripcion }}</p>
+              <div class="catalogo__pie">
+                <strong>{{ precioVisible(producto.precio) }}</strong>
+                <span [class.catalogo__agotado]="!producto.disponible">
+                  {{ producto.disponible ? 'Disponible' : 'No disponible' }}
+                </span>
+              </div>
+            </div>
+          </li>
+        }
+      </ul>
+      @if (resultados.length > mostrados) {
+        <p class="catalogo__total">Mostrando {{ mostrados }} de {{ resultados.length }} productos</p>
+        <button class="catalogo__restablecer" type="button" (click)="mostrarMas()">Mostrar más productos</button>
+      }
+    }
+  }
+</section>

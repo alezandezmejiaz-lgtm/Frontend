@@ -48,3 +48,18 @@ p {
   font-size: 1rem;
   line-height: 1.5;
 }
+
+.confirmation__catalogo {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  margin-top: 24px;
+  padding-inline: 8px;
+  color: #1565c0;
+  text-underline-offset: 3px;
+}
+
+.confirmation__catalogo:focus-visible {
+  outline: 3px solid #1565c0;
+  outline-offset: 2px;
+}

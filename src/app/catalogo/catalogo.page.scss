@@ -1,0 +1,27 @@
+.catalogo-pagina nav {
+  max-width: 1200px;
+  margin-inline: auto;
+  padding: max(16px, env(safe-area-inset-top)) 16px 0;
+}
+
+.catalogo-pagina a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  color: #1565c0;
+  text-underline-offset: 3px;
+}
+
+.catalogo-pagina a:focus-visible {
+  outline: 3px solid #1565c0;
+  outline-offset: 2px;
+}
+
+.catalogo-pagina__titulo {
+  max-width: 1200px;
+  margin: 16px auto 0;
+  padding-inline: 16px;
+  color: #1565c0;
+  font-size: 2rem;
+  line-height: 1.25;
+}

@@ -3,6 +3,7 @@ import { FormControl, FormGroup, ReactiveFormsModule, Validators, type AbstractC
 import { Router } from '@angular/router';
 import { Capacitor } from '@capacitor/core';
 import { IonContent } from '@ionic/angular';
+import { AccesoError, SesionService } from './sesion.service';
 
 type Modo = 'inicio' | 'registro';
 type Campo = 'nombre' | 'nacimiento' | 'correo' | 'telefono' | 'contrasena' | 'terminos';
@@ -32,14 +33,16 @@ function mayorDeEdad(control: AbstractControl): ValidationErrors | null {
 export class AccesoPage implements OnInit, OnDestroy {
   @ViewChild('recuperacion') private recuperacion?: ElementRef<HTMLDialogElement>;
   private readonly router = inject(Router);
+  private readonly sesion = inject(SesionService);
   private focoPrevio?: HTMLElement;
   private temporizador?: ReturnType<typeof setTimeout>;
-  private temporizadorEnvio?: ReturnType<typeof setTimeout>;
   @HostBinding('class.acceso-nativo') readonly nativo = Capacitor.isNativePlatform();
   readonly revelacion = signal(false);
+  readonly gifFallo = signal(false);
+  readonly movimientoReducido = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   readonly modo = signal<Modo>('inicio');
   readonly procesando = signal(false);
-  readonly aviso = signal<'inicio' | 'registro' | 'desconectado' | null>(null);
+  readonly aviso = signal<string | null>(null);
   readonly visible = signal(false);
   readonly enviado = signal(false);
 
@@ -62,7 +65,6 @@ export class AccesoPage implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     clearTimeout(this.temporizador);
-    clearTimeout(this.temporizadorEnvio);
     this.formulario.reset();
   }
 
@@ -88,7 +90,7 @@ export class AccesoPage implements OnInit, OnDestroy {
     return null;
   }
 
-  enviar(): void {
+  async enviar(): Promise<void> {
     if (this.procesando()) return;
     this.aviso.set(null);
     this.enviado.set(true);
@@ -99,16 +101,44 @@ export class AccesoPage implements OnInit, OnDestroy {
     if (campos.some((campo) => this.formulario.controls[campo].invalid)) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.limpiarContrasena();
-      this.aviso.set('desconectado');
+      this.aviso.set('No se puede conectar');
       return;
     }
     const modoActual = this.modo();
     this.procesando.set(true);
-    this.temporizadorEnvio = setTimeout(() => {
+    const { nombre, nacimiento, correo, telefono, contrasena } = this.formulario.getRawValue();
+    try {
+      if (modoActual === 'registro') {
+        await this.sesion.registrar({ nombre_completo: nombre.trim(), correo: correo.trim(), telefono: telefono.trim(), contrasena, fecha_nacimiento: nacimiento, acepta_terminos: true });
+        this.cambiarModoTrasRegistro();
+      } else {
+        await this.sesion.iniciar(correo.trim(), contrasena);
+        await this.router.navigateByUrl('/tienda');
+      }
+    } catch (error) {
+      this.aviso.set(this.mensajeError(error));
+    } finally {
       this.procesando.set(false);
       this.limpiarContrasena();
-      this.aviso.set(modoActual);
-    }, 800);
+    }
+  }
+
+  private cambiarModoTrasRegistro(): void {
+    this.modo.set('inicio');
+    this.formulario.reset();
+    this.aviso.set('Cuenta creada. Ya puedes iniciar sesión.');
+  }
+
+  private mensajeError(error: unknown): string {
+    if (!(error instanceof AccesoError)) return 'El servicio no está disponible.';
+    if (error.estado === 0) return 'No se puede conectar';
+    if (error.estado === 409) return 'Ya existe una cuenta con ese correo.';
+    if (error.codigo === 'edad_no_permitida') return 'Debes tener al menos 18 años para registrarte.';
+    if (error.estado === 401) return 'Correo o contraseña no válidos.';
+    if (error.estado === 429) return 'Demasiados intentos. Espere unos minutos.';
+    if (error.estado === 503) return 'El servicio no está disponible.';
+    if (error.codigo === 'contrasena_debil') return 'La contraseña no cumple los requisitos de seguridad.';
+    return 'Revisa los datos e inténtalo de nuevo.';
   }
 
   private limpiarContrasena(): void {
@@ -121,11 +151,6 @@ export class AccesoPage implements OnInit, OnDestroy {
   reintentar(): void {
     this.aviso.set(null);
     this.enviado.set(false);
-  }
-
-  verTienda(): void {
-    const destino = this.router.config.some((ruta) => ruta.path === 'tienda') ? '/tienda' : '/home';
-    void this.router.navigateByUrl(destino);
   }
 
   abrirRecuperacion(evento: Event): void {
