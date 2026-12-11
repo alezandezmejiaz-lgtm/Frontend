@@ -70,6 +70,12 @@ export class TiendaPage implements OnInit, OnDestroy {
     void this.cargar();
   }
 
+  /** Al abrir el carrito se consulta el catálogo completo para retirar lo desactivado (RF-028). */
+  verCarrito(): void {
+    this.vista.set('carrito');
+    void this.cargar('');
+  }
+
   imagenDe(p: Producto): string {
     return p.imagenUrl ? BASE + p.imagenUrl : 'assets/productos/' + p.imagen;
   }
@@ -120,11 +126,14 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   // Actualiza precio y existencias de lo que ya está en el carrito.
   private ajustarCarrito(datos: Producto[]): void {
+    // Sin texto de búsqueda la respuesta es el catálogo completo: lo ausente ya no está activo.
+    const completo = this.texto === '';
     this.carrito.set(
       this.carrito()
         .map((l) => {
-          const producto = datos.find((p) => p.id === l.producto.id) ?? l.producto;
-          return { producto, cantidad: Math.min(l.cantidad, producto.stock) };
+          const actual = datos.find((p) => p.id === l.producto.id);
+          const producto = actual ?? l.producto;
+          return { producto, cantidad: !actual && completo ? 0 : Math.min(l.cantidad, producto.stock) };
         })
         .filter((l) => l.cantidad > 0),
     );
