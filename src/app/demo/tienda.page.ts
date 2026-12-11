@@ -36,9 +36,19 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly carrito = signal<{ producto: Producto; cantidad: number }[]>([]);
   readonly categorias = computed(() => ['Todas', ...new Set(this.productos().map((p) => p.categoria))]);
 
-  readonly visibles = computed(() =>
-    this.productos().filter((p) => this.categoria() === 'Todas' || p.categoria === this.categoria()),
-  );
+  readonly soloDisponibles = signal(false);
+  readonly orden = signal<'original' | 'precio-asc' | 'precio-desc'>('original');
+  /** Combina categoría, disponibilidad y orden sobre el resultado de la búsqueda (RF-033 a RF-036). */
+  readonly visibles = computed(() => {
+    const lista = this.productos().filter(
+      (p) =>
+        (this.categoria() === 'Todas' || p.categoria === this.categoria()) &&
+        (!this.soloDisponibles() || p.disponible),
+    );
+    const orden = this.orden();
+    if (orden === 'original') return lista;
+    return lista.sort((a, b) => (orden === 'precio-asc' ? a.precio - b.precio : b.precio - a.precio));
+  });
   readonly unidades = computed(() => this.carrito().reduce((t, l) => t + l.cantidad, 0));
   readonly subtotal = computed(
     () => this.carrito().reduce((t, l) => t + Math.round(l.producto.precio * 100) * l.cantidad, 0) / 100,
@@ -68,6 +78,11 @@ export class TiendaPage implements OnInit, OnDestroy {
   verCatalogo(): void {
     this.vista.set('catalogo');
     void this.cargar();
+  }
+
+  /** Pulsar de nuevo el orden activo vuelve al orden original. */
+  ordenar(sentido: 'precio-asc' | 'precio-desc'): void {
+    this.orden.set(this.orden() === sentido ? 'original' : sentido);
   }
 
   /** Al abrir el carrito se consulta el catálogo completo para retirar lo desactivado (RF-028). */

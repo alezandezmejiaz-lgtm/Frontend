@@ -21,6 +21,35 @@
         }
       </nav>
 
+      <nav aria-label="Disponibilidad y orden">
+        <button
+          type="button"
+          class="chip"
+          [class.activa]="soloDisponibles()"
+          [attr.aria-pressed]="soloDisponibles()"
+          (click)="soloDisponibles.set(!soloDisponibles())"
+        >
+          Solo disponibles
+        </button>
+        <button
+          type="button"
+          class="chip"
+          [class.activa]="orden() === 'precio-asc'"
+          [attr.aria-pressed]="orden() === 'precio-asc'"
+          (click)="ordenar('precio-asc')"
+        >
+          Precio: menor a mayor
+        </button>
+        <button
+          type="button"
+          class="chip"
+          [class.activa]="orden() === 'precio-desc'"
+          [attr.aria-pressed]="orden() === 'precio-desc'"
+          (click)="ordenar('precio-desc')"
+        >
+          Precio: mayor a menor
+        </button>
+      </nav>
       @switch (estado()) {
         @case ('cargando') {
           <p role="status">Cargando catálogo…</p>
