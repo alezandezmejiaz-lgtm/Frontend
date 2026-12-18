@@ -1,7 +1,10 @@
-import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, ElementRef, Injector, OnDestroy, OnInit, afterNextRender, computed, inject, signal, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 import { SesionService } from '../acceso/sesion.service';
+import { EstadoCompra, type CompraGuardada } from './compra-estado';
+import { PedidosService, PedidoError, type Cotizacion, type Pedido, type ResultadoCotizacion } from './pedidos.service';
+import { apiUrl, imagenBackendUrl } from './api-base';
 
 interface Producto {
   id: number;
@@ -15,10 +18,6 @@ interface Producto {
   imagenUrl?: string;
 }
 
-/** API local de demostración, alcanzada desde el emulador mediante adb reverse. */
-const BASE = 'http://localhost:3000/';
-const API = `${BASE}api/demo/catalogo`;
-
 @Component({
   selector: 'app-tienda',
   templateUrl: 'tienda.page.html',
@@ -28,11 +27,34 @@ const API = `${BASE}api/demo/catalogo`;
 export class TiendaPage implements OnInit, OnDestroy {
   private readonly sesion = inject(SesionService);
   private readonly router = inject(Router);
+  private readonly pedidos = inject(PedidosService);
+  private readonly compra = inject(EstadoCompra);
+  private readonly injector = inject(Injector);
+  private readonly botonCancelarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonCancelarCierre');
+  private readonly botonConfirmarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonConfirmarCierre');
+  private readonly botonCerrarSesion = viewChild<ElementRef<HTMLButtonElement>>('botonCerrarSesion');
+  private origenCierre: HTMLElement | null = null;
   readonly estado = signal<'cargando' | 'listo' | 'error'>('cargando');
   readonly mensaje = signal('');
   readonly productos = signal<Producto[]>([]);
   readonly categoria = signal('Todas');
-  readonly vista = signal<'catalogo' | 'carrito'>('catalogo');
+  readonly vista = signal<'catalogo' | 'carrito' | 'resumen' | 'retiro' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
+  readonly cotizacion = signal<Cotizacion | null>(null);
+  readonly pedido = signal<Pedido | null>(null);
+  readonly idempotente = signal(false);
+  readonly procesando = signal(false);
+  readonly segundos = signal(0);
+  readonly avisoCompra = signal('');
+  readonly accionError = signal<'carrito' | 'recotizar' | 'consultar' | 'acceso' | 'revision'>('carrito');
+  readonly observaciones = signal('');
+  readonly confirmarCierre = signal(false);
+  readonly pedidoReciente = signal<Pedido | null>(null);
+  readonly avisoReciente = signal('');
+  readonly comprobandoReciente = signal(false);
+  readonly vigencia = computed(() => {
+    const segundos = this.segundos();
+    return `${String(Math.floor(segundos / 60)).padStart(2, '0')}:${String(segundos % 60).padStart(2, '0')}`;
+  });
   readonly carrito = signal<{ producto: Producto; cantidad: number }[]>([]);
   readonly categorias = computed(() => ['Todas', ...new Set(this.productos().map((p) => p.categoria))]);
 
@@ -56,6 +78,12 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   private texto = '';
   private solicitud = 0;
+  private reloj: ReturnType<typeof setInterval> | null = null;
+  private instanteCotizacion = 0;
+  private vigenciaInicial = 0;
+  private identidadRevisada = false;
+  private sujetoCompra: string | null = null;
+  guardada: CompraGuardada | null = null;
 
   private readonly alVolver = () => {
     if (document.visibilityState === 'visible') void this.cargar();
@@ -64,18 +92,133 @@ export class TiendaPage implements OnInit, OnDestroy {
   ngOnInit(): void {
     document.addEventListener('visibilitychange', this.alVolver);
     void this.cargar();
+    const sujeto = this.sesion.sujeto;
+    this.sujetoCompra = sujeto;
+    if (sujeto) {
+      try {
+        this.compra.vincular(sujeto);
+        this.guardada = this.compra.leer(sujeto);
+        if (this.guardada) {
+          this.observaciones.set(this.guardada.observaciones ?? '');
+          this.vista.set('incierto');
+          this.avisoCompra.set('Hay una compra anterior. Consultaremos al servidor antes de iniciar otra.');
+        } else void this.consultarRecientes();
+      } catch {
+        this.vista.set('incierto');
+        this.avisoCompra.set('No se puede recuperar el estado de esta compra. No se enviará otra solicitud.');
+      }
+    }
   }
 
   ngOnDestroy(): void {
     document.removeEventListener('visibilitychange', this.alVolver);
+    if (this.reloj) clearInterval(this.reloj);
   }
 
-  async cerrarSesion(): Promise<void> {
+  /** E2 tras perder la cotización: aviso no bloqueante, no garantía antduplicados. */
+  private async consultarRecientes(): Promise<void> {
+    if (this.guardada || this.comprobandoReciente()) return;
+    this.comprobandoReciente.set(true);
+    try {
+      // Heurística informativa de 10 minutos; E2 lista 20 por defecto y puede omitir pedidos.
+      // No sustituye la prevención del Backend: DP-40 sigue pendiente de aprobación.
+      const lista = await this.pedidos.listar();
+      const ahora = Date.now();
+      this.pedidoReciente.set(lista.datos.find((p) => p.estado === 'pendiente' &&
+        ahora - Date.parse(p.fecha_pedido) >= 0 && ahora - Date.parse(p.fecha_pedido) <= 10 * 60 * 1000) ?? null);
+      this.avisoReciente.set('');
+    } catch (error) {
+      if (error instanceof PedidoError && error.estado === 401) this.problema(error, 'carrito');
+      else if (error instanceof PedidoError && error.codigo === 'sesion_reemplazada') this.problema(error, 'carrito');
+      else this.avisoReciente.set('No se pudieron consultar pedidos propios recientes. Compruébalos antes de otra compra.');
+    } finally { this.comprobandoReciente.set(false); }
+  }
+
+  /** Sesión vencida: elimina estados resueltos y reduce el incierto EN MEMORIA. */
+  private reducirEstadoDeSesion(): boolean {
+    const sujeto = this.sesion.sujeto ?? this.sujetoCompra;
+    try {
+      if (!sujeto && this.guardada) throw new Error('titular_no_disponible');
+      if (sujeto) {
+        this.compra.reducirEnMemoria(sujeto);
+        this.guardada = this.compra.leer(sujeto);
+      }
+      this.observaciones.set('');
+      this.cotizacion.set(null);
+      this.pedido.set(null);
+      this.identidadRevisada = false;
+      return true;
+    } catch {
+      this.vista.set('incierto');
+      this.avisoCompra.set('No se pudo limpiar la compra anterior. No repitas el envío.');
+      return false;
+    }
+  }
+
+  async cerrarSesion(confirmacionExplicita = false): Promise<void> {
+    if (this.procesando()) return;
+    if (confirmacionExplicita && !this.confirmarCierre()) return;
+    if (this.confirmarCierre() && !confirmacionExplicita) return;
+    if (!confirmacionExplicita) this.origenCierre = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!confirmacionExplicita && this.guardada &&
+        ['enviando', 'enviado', 'resultado_desconocido'].includes(this.guardada.fase)) {
+      // E3 si conocemos id; de lo contrario E2, E17 con token anterior y luego E3.
+      await this.resolverCompra();
+      if (this.accionError() === 'acceso' && this.vista() === 'error') return;
+      if (!this.guardada || this.sesion.sujeto !== this.sujetoCompra) return;
+      if (this.vista() !== 'exito') {
+        this.confirmarCierre.set(true);
+        this.vista.set('incierto');
+        this.avisoCompra.set('Tiene una compra con resultado incierto. Si cierra sesión, perderá la consulta por identidad de cotización. ¿Cerrar igualmente?');
+        afterNextRender(() => {
+          if (this.confirmarCierre()) this.botonCancelarCierre()?.nativeElement.focus();
+        }, { injector: this.injector });
+        return;
+      }
+    }
+    const sujeto = this.sesion.sujeto ?? this.sujetoCompra;
+    try { if (sujeto) this.compra.eliminar(sujeto); }
+    catch {
+      this.avisoCompra.set('No se pudo borrar el estado de la compra. Inténtalo de nuevo.');
+      return;
+    }
+    this.confirmarCierre.set(false);
+    this.observaciones.set('');
+    this.cotizacion.set(null);
+    this.guardada = null;
+    this.pedido.set(null);
     await this.sesion.cerrar();
     await this.router.navigateByUrl('/acceso');
   }
 
+  continuarSinCerrar(): void {
+    this.confirmarCierre.set(false);
+    this.avisoCompra.set('Puede volver a consultar esta compra antes de cerrar sesión.');
+    afterNextRender(() => {
+      const origen = this.origenCierre?.isConnected ? this.origenCierre : this.botonCerrarSesion()?.nativeElement;
+      origen?.focus();
+      this.origenCierre = null;
+    }, { injector: this.injector });
+  }
+
+  teclaDialogo(evento: KeyboardEvent): void {
+    if (evento.key === 'Escape') {
+      evento.preventDefault();
+      this.continuarSinCerrar();
+    } else if (evento.key === 'Tab') {
+      const cancelar = this.botonCancelarCierre()?.nativeElement;
+      const confirmar = this.botonConfirmarCierre()?.nativeElement;
+      if (!cancelar || !confirmar) return;
+      if (evento.shiftKey && document.activeElement === cancelar) {
+        evento.preventDefault(); confirmar.focus();
+      } else if (!evento.shiftKey && document.activeElement === confirmar) {
+        evento.preventDefault(); cancelar.focus();
+      }
+    }
+  }
+
   verCatalogo(): void {
+    if (this.procesando()) return;
     this.vista.set('catalogo');
     void this.cargar();
   }
@@ -87,12 +230,14 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   /** Al abrir el carrito se consulta el catálogo completo para retirar lo desactivado (RF-028). */
   verCarrito(): void {
+    if (this.procesando()) return;
     this.vista.set('carrito');
     void this.cargar('');
   }
 
   imagenDe(p: Producto): string {
-    return p.imagenUrl ? BASE + p.imagenUrl : 'assets/productos/' + p.imagen;
+    try { return p.imagenUrl ? imagenBackendUrl(p.imagenUrl) : 'assets/productos/' + p.imagen; }
+    catch { return 'assets/productos/' + p.imagen; }
   }
 
   async cargar(texto = this.texto): Promise<void> {
@@ -100,7 +245,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     const actual = ++this.solicitud;
     this.estado.set('cargando');
     try {
-      const respuesta = await fetch(`${API}?nombre=${encodeURIComponent(texto)}`, {
+      const respuesta = await fetch(apiUrl(`/demo/catalogo?nombre=${encodeURIComponent(texto)}`), {
         signal: AbortSignal.timeout(5000),
       });
       if (actual !== this.solicitud) return;
@@ -137,6 +282,266 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   vaciar(): void {
     this.carrito.set([]);
+  }
+
+  private actualizarReloj(cotizacion: Cotizacion): void {
+    if (this.reloj) clearInterval(this.reloj);
+    this.instanteCotizacion = performance.now();
+    this.vigenciaInicial = Math.max(0, Date.parse(cotizacion.vigente_hasta) - Date.parse(cotizacion.hora_servidor));
+    const actualizar = () => this.segundos.set(Math.max(0, Math.ceil((this.vigenciaInicial - (performance.now() - this.instanteCotizacion)) / 1000)));
+    actualizar();
+    this.reloj = setInterval(actualizar, 1000);
+  }
+
+  private async aplicar(resultado: ResultadoCotizacion): Promise<void> {
+    if ('pedido_existente' in resultado) {
+      // E17 identifica la compra y E3 obtiene su estado y pago actuales, solo del titular.
+      const detalle = await this.pedidos.detalle(resultado.pedido_existente.id_pedido);
+      this.pedido.set(detalle);
+      this.idempotente.set(true);
+      this.vista.set('exito');
+      if (this.guardada && this.sesion.sujeto) {
+        if (this.guardada.cotizacion) this.guardar({ ...this.guardada, fase: 'enviado', id_pedido: detalle.id_pedido });
+        else {
+          // El marcador mínimo ya quedó resuelto por E3; no convertirlo en un estado enviado incompleto.
+          this.compra.eliminar(this.sesion.sujeto);
+          this.guardada = null;
+        }
+      }
+      return;
+    }
+    const previa = this.guardada;
+    const incierta = previa?.fase === 'enviando' || previa?.fase === 'resultado_desconocido';
+    if (incierta) {
+      const idAnterior = previa.cotizacion?.id_cotizacion ?? this.cargaAnterior(previa.token ?? '').id_cotizacion;
+      if (resultado.cotizacion.identidad_compra !== 'heredada' || resultado.cotizacion.id_cotizacion !== idAnterior) {
+        throw new Error('identidad_no_conservada');
+      }
+    }
+    this.cotizacion.set(resultado.cotizacion);
+    this.actualizarReloj(resultado.cotizacion);
+    this.pedido.set(null);
+    this.guardar({ fase: incierta ? 'resultado_desconocido' : 'sin_enviar',
+      cotizacion: resultado.cotizacion, observaciones: previa?.observaciones ?? '' });
+    this.identidadRevisada = Boolean(incierta);
+    this.avisoCompra.set(resultado.cotizacion.identidad_compra === 'nueva'
+      ? 'Los productos cambiaron: esta cotización corresponde a una compra nueva.' : '');
+    this.vista.set('resumen');
+  }
+
+  private guardar(estado: CompraGuardada): void {
+    const sujeto = this.sesion.sujeto;
+    if (!sujeto) throw new Error('sesion_no_valida');
+    this.compra.guardar(sujeto, estado);
+    this.guardada = estado;
+  }
+
+  /** La carga del token firmado NO está cifrada: incluye titular, líneas e importes.
+   * Se extraen solo pistas estructurales para E17; Backend verifica firma y titular.
+   */
+  private cargaAnterior(token: string): { id_cotizacion: string; detalles: { id_producto: string; cantidad: number }[] } {
+    try {
+      const partes = token.split('.');
+      if (partes.length !== 2 || token.length > 8000) throw new Error('token_no_valido');
+      const carga = JSON.parse(atob(partes[0].replace(/-/g, '+').replace(/_/g, '/'))) as {
+        id_cotizacion?: unknown; lineas?: { id_producto?: unknown; cantidad?: unknown }[];
+      };
+      if (typeof carga.id_cotizacion !== 'string' || !Array.isArray(carga.lineas) ||
+          carga.lineas.length < 1 || carga.lineas.length > 50 ||
+          !carga.lineas.every((l) => typeof l.id_producto === 'string' && /^[1-9]\d{0,18}$/.test(l.id_producto) &&
+            Number.isSafeInteger(l.cantidad) && Number(l.cantidad) >= 1 && Number(l.cantidad) <= 999)) {
+        throw new Error('carga_no_valida');
+      }
+      return { id_cotizacion: carga.id_cotizacion,
+        detalles: carga.lineas as { id_producto: string; cantidad: number }[] };
+    } catch { throw new Error('estado_no_recuperable'); }
+  }
+
+  async cotizar(revisarAnterior = false): Promise<void> {
+    if (this.procesando()) return;
+    if (this.comprobandoReciente() && !revisarAnterior) {
+      this.avisoReciente.set('Comprobando pedidos propios recientes antes de cotizar…');
+      return;
+    }
+    if (!revisarAnterior && this.guardada && this.guardada.fase !== 'sin_enviar') {
+      this.vista.set('incierto');
+      this.avisoCompra.set('Consulta la compra anterior antes de iniciar otra.');
+      return;
+    }
+    const detalles = this.carrito().map((l) => ({ id_producto: String(l.producto.id), cantidad: l.cantidad }));
+    if (revisarAnterior && this.guardada) {
+      // La consulta de resolución conserva las líneas originales, incluso si cambió el carrito.
+      let resultado: { id_producto: string; cantidad: number }[];
+      try {
+        resultado = this.guardada.cotizacion?.detalles.map((l) => ({ id_producto: l.id_producto, cantidad: l.cantidad })) ??
+          this.cargaAnterior(this.guardada.token ?? '').detalles;
+      } catch { this.vista.set('incierto'); this.avisoCompra.set('La compra anterior no se puede recuperar. No se enviará otra.'); return; }
+      detalles.splice(0, detalles.length, ...resultado);
+    }
+    if (!detalles.length) { this.mostrarError('Agrega productos antes de cotizar.', 'carrito'); return; }
+    this.procesando.set(true);
+    try {
+      const resultado = await this.pedidos.cotizar(detalles, this.guardada?.cotizacion?.token ?? this.guardada?.token);
+      await this.aplicar(resultado);
+    } catch (error) {
+      if (error instanceof PedidoError) this.problema(error, revisarAnterior ? 'consultar' : 'carrito');
+      else {
+        this.vista.set('incierto');
+        this.avisoCompra.set('El almacenamiento de la sesión no está disponible. No se enviará un pedido.');
+      }
+    } finally { this.procesando.set(false); }
+  }
+
+  continuar(siguiente: 'retiro' | 'pago' | 'revision'): void {
+    if (this.segundos() === 0) { this.mostrarError('La cotización caducó. Actualiza precios y cotiza de nuevo.', 'recotizar'); return; }
+    this.vista.set(siguiente);
+  }
+
+  async registrar(): Promise<void> {
+    if (this.procesando() || this.vista() !== 'revision') return;
+    const cotizacion = this.cotizacion();
+    if (!cotizacion || !this.sesion.credencial) {
+      this.problema(new PedidoError(401, 'sesion_no_valida'), 'consultar');
+      return;
+    }
+    if (!this.guardada || this.guardada.cotizacion?.token !== cotizacion.token ||
+        this.guardada.fase === 'enviando' || this.guardada.fase === 'enviado' ||
+        (this.guardada.fase === 'resultado_desconocido' && !this.identidadRevisada)) {
+      this.vista.set('incierto');
+      this.avisoCompra.set('Consulta esta compra con su cotización anterior antes de repetir el envío.');
+      return;
+    }
+    if (this.segundos() === 0) { this.mostrarError('La cotización caducó. Actualiza precios y cotiza de nuevo.', 'recotizar'); return; }
+    if (/[\p{Cc}]/u.test(this.observaciones()) || [...this.observaciones()].length > 500) {
+      this.mostrarError('Las observaciones deben tener hasta 500 caracteres, sin caracteres de control.', 'revision'); return;
+    }
+    this.procesando.set(true);
+    this.identidadRevisada = false;
+    try {
+      // Se registra el envío en memoria antes de llamar E1; nunca hay cola offline.
+      this.guardar({ cotizacion, fase: 'enviando', observaciones: this.observaciones() });
+      this.vista.set('enviando');
+      const resultado = await this.pedidos.registrar(cotizacion, this.observaciones());
+      this.pedido.set(resultado.pedido);
+      this.idempotente.set(resultado.idempotente);
+      this.guardar({ cotizacion, fase: 'enviado', observaciones: this.observaciones(), id_pedido: resultado.pedido.id_pedido });
+      this.vista.set('exito');
+      // E1 ya confirmó el registro; si E3 todavía no responde, mantenemos únicamente el acuse real de E1.
+      try { this.pedido.set(await this.pedidos.detalle(resultado.pedido.id_pedido)); }
+      catch (error) {
+        // E1 respondió, pero una sesión invalidada en E3 ya no autoriza mostrar el detalle.
+        if (error instanceof PedidoError && (error.estado === 401 || error.codigo === 'sesion_reemplazada')) this.problema(error, 'consultar');
+      }
+    } catch (error) {
+      if (error instanceof PedidoError && error.codigo === 'sesion_reemplazada') {
+        this.problema(error, 'carrito');
+        return;
+      }
+      if (error instanceof PedidoError && (error.estado === 0 || error.estado === 503)) {
+        try { this.guardar({ cotizacion, fase: 'resultado_desconocido', observaciones: this.observaciones() }); } catch { /* Se mantiene el bloqueo local. */ }
+        this.vista.set('incierto');
+        this.avisoCompra.set('No sabemos si se registró el pedido. Consulta antes de intentar otra compra; no hay cola offline.');
+      } else if (error instanceof PedidoError) {
+        // Incluso un 409 mutable puede adelantarse al COMMIT de otra solicitud (DP-31).
+        try { this.guardar({ cotizacion, fase: 'resultado_desconocido', observaciones: this.observaciones() }); } catch { /* Se conserva enviando. */ }
+        this.problema(error, 'consultar', true);
+      } else {
+        this.vista.set('incierto');
+        this.avisoCompra.set('No se pudo conservar el estado de la compra. No la repitas sin consultar al servidor.');
+      }
+    } finally { this.procesando.set(false); }
+  }
+
+  private mostrarError(mensaje: string, accion: 'carrito' | 'recotizar' | 'consultar' | 'acceso' | 'revision'): void {
+    this.avisoCompra.set(mensaje);
+    this.accionError.set(accion);
+    this.vista.set('error');
+  }
+
+  private problema(error: unknown, porDefecto: 'carrito' | 'consultar' | 'revision', protegerCompra = false): void {
+    if (!(error instanceof PedidoError)) { this.mostrarError('No se pudo procesar la respuesta. Inténtalo más tarde.', porDefecto); return; }
+    if (error.codigo === 'sesion_reemplazada') {
+      // Nunca guardar la cotización anterior bajo la cuenta nueva ni mostrar pedidos ajenos.
+      this.guardada = null;
+      this.cotizacion.set(null);
+      this.pedido.set(null);
+      this.observaciones.set('');
+      this.carrito.set([]);
+      this.identidadRevisada = false;
+      this.vista.set('catalogo');
+      this.avisoReciente.set('La sesión cambió. Consulta tus pedidos antes de iniciar otra compra.');
+      return;
+    }
+    // E17, E1, E2 y E3 comparten esta salida: reducir ANTES de ofrecer acceso o navegar.
+    if (error.estado === 401 && !this.reducirEstadoDeSesion()) return;
+    const codigos: Record<string, string> = {
+      entrada_invalida: 'La solicitud no es válida. Revisa los productos y vuelve a cotizar.',
+      sesion_no_valida: 'La sesión venció. Inicia sesión para continuar.',
+      sin_permiso: 'Tu cuenta no tiene permiso para registrar este pedido.',
+      fuera_de_horario: 'El local está fuera de horario. No se registró el pedido.',
+      horario_no_configurado: 'El horario no está disponible. No se registró el pedido.',
+      producto_no_disponible: 'Un producto ya no está disponible. Actualiza el carrito y cotiza de nuevo.',
+      stock_insuficiente: 'No hay existencias suficientes. Revisa el carrito y vuelve a cotizar.',
+      cotizacion_caducada: 'La cotización caducó. Actualiza precios y cotiza de nuevo.',
+      precio_cambiado: 'El total no coincide con la cotización. Actualiza precios y cotiza de nuevo.',
+      conflicto_idempotencia: 'Esta cotización ya se usó con otros datos. Consulta la compra antes de continuar.',
+      telefono_no_valido: 'El teléfono del perfil falta o no es válido. Actualízalo desde Perfil cuando esté disponible.',
+      edad_no_verificada: 'Bloqueo informativo: la edad no está verificada. La propuesta no fue aprobada; no se registró el pedido.',
+      cotizacion_invalida: 'No se pudo validar la cotización. Vuelve a cotizar.',
+      total_no_valido: 'El total no es válido. Vuelve a cotizar.',
+      demasiados_intentos: 'Demasiados intentos. Espera antes de volver a consultar.',
+      no_disponible: 'El servicio no está disponible. Consulta el estado antes de repetir el envío.',
+      conflicto_concurrencia: 'El servicio está ocupado. Consulta el estado antes de repetir el envío.',
+      sin_conexion: 'Sin conexión. No se guardó ninguna compra para enviar después.',
+    };
+    const accion = error.estado === 401 ? 'acceso' :
+      ['cotizacion_caducada', 'precio_cambiado', 'cotizacion_invalida'].includes(error.codigo) ? 'recotizar' :
+      error.codigo === 'conflicto_idempotencia' ? 'consultar' : porDefecto;
+    const corregirCarrito = ['entrada_invalida', 'producto_no_disponible', 'stock_insuficiente', 'edad_no_verificada', 'telefono_no_valido'];
+    this.mostrarError(codigos[error.codigo] ?? 'No se pudo registrar el pedido. Consulta antes de repetir.',
+      protegerCompra ? (error.estado === 401 ? 'acceso' : 'consultar') : corregirCarrito.includes(error.codigo) ? 'carrito' : accion);
+  }
+
+  async resolverCompra(): Promise<void> {
+    if (!this.guardada || this.procesando()) return;
+    this.vista.set('incierto');
+    this.avisoCompra.set('Consultando el resultado en el servidor…');
+    try {
+      if (this.guardada.id_pedido) {
+        const detalle = await this.pedidos.detalle(this.guardada.id_pedido);
+        this.pedido.set(detalle);
+        this.idempotente.set(true);
+        this.vista.set('exito');
+        return;
+      }
+      // E2 confirma que la lista propia está disponible; no se confunde otra compra de la lista con esta.
+      await this.pedidos.listar();
+      // E17 identifica inequívocamente la compra por su token anterior; después E3 confirma su detalle.
+      await this.cotizar(true);
+    } catch (error) { this.problema(error, 'consultar'); }
+  }
+
+  async nuevaCompra(): Promise<void> {
+    if (this.procesando() || this.vista() !== 'exito') return;
+    try {
+      const sujeto = this.sesion.sujeto;
+      if (!sujeto) return;
+      this.compra.eliminar(sujeto);
+      this.guardada = null;
+      this.cotizacion.set(null);
+      this.carrito.set([]);
+      this.verCatalogo();
+    } catch { this.avisoCompra.set('No se pudo iniciar otra compra en esta sesión.'); }
+  }
+
+  accion(): void {
+    switch (this.accionError()) {
+      case 'acceso': void this.router.navigateByUrl('/acceso'); break;
+      case 'recotizar': void this.cotizar(true); break;
+      case 'consultar': void this.resolverCompra(); break;
+      case 'revision': this.vista.set('revision'); break;
+      default: this.verCarrito();
+    }
   }
 
   // Actualiza precio y existencias de lo que ya está en el carrito.

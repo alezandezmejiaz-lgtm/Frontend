@@ -2,11 +2,15 @@
   <main>
     <header>
       <img src="assets/imagenes/logo-licoreria-junin-currinchero.png" alt="Licorería Junín Currinchero" />
-      <button type="button" class="enlace" (click)="verCatalogo()">Catálogo</button>
-      <button type="button" class="enlace" (click)="verCarrito()">Carrito ({{ unidades() }})</button>
-      <button type="button" class="enlace" (click)="cerrarSesion()">Cerrar sesión</button>
+      <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCatalogo()">Catálogo</button>
+      <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCarrito()">Carrito ({{ unidades() }})</button>
+      <button #botonCerrarSesion type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="cerrarSesion()">Cerrar sesión</button>
     </header>
     <p class="aviso">Datos de demostración · venta solo a mayores de 18 años</p>
+    @if (pedidoReciente(); as reciente) {
+      <p class="advertencia" role="status">Hay un pedido propio pendiente reciente ({{ reciente.codigo }}). Revisa si corresponde a esta compra antes de iniciar otra. Es un aviso, no una confirmación ni un bloqueo.</p>
+    }
+    @if (avisoReciente()) { <p class="advertencia" role="status">{{ avisoReciente() }}</p> }
 
     @if (vista() === 'catalogo') {
       <form (submit)="$event.preventDefault(); cargar(buscador.value)">
@@ -83,7 +87,7 @@
           </section>
         }
       }
-    } @else {
+    } @else if (vista() === 'carrito') {
       <h1>Carrito</h1>
       @for (l of carrito(); track l.producto.id) {
         <div class="linea">
@@ -106,7 +110,131 @@
       @if (carrito().length) {
         <p class="total">Unidades: {{ unidades() }} · Subtotal: USD {{ subtotal().toFixed(2) }}</p>
         <button type="button" (click)="vaciar()">Vaciar carrito</button>
+        <button type="button" [disabled]="procesando() || comprobandoReciente()" (click)="cotizar()">
+          {{ comprobandoReciente() ? 'Revisando pedidos propios…' : procesando() ? 'Cotizando…' : 'Cotizar retiro en el local' }}
+        </button>
       }
+    } @else {
+      <section class="compra" aria-label="Registro de pedido para retiro">
+        @switch (vista()) {
+          @case ('incierto') {
+            @if (confirmarCierre()) {
+              <div role="alertdialog" aria-modal="true" aria-labelledby="titulo-cierre-incierto" aria-describedby="descripcion-cierre-incierto" (keydown)="teclaDialogo($event)">
+                <h1 id="titulo-cierre-incierto">Compra con resultado incierto</h1>
+                <p id="descripcion-cierre-incierto">{{ avisoCompra() }} Si cierra ahora, se borrará el token de esta carga y no quedarán líneas ni observaciones guardadas. El pedido podría haberse registrado.</p>
+                <button #botonCancelarCierre type="button" (click)="continuarSinCerrar()">Seguir consultando</button>
+                <button #botonConfirmarCierre type="button" class="enlace" (click)="cerrarSesion(true)">Cerrar sesión y descartar seguimiento</button>
+              </div>
+            } @else {
+              <h1>Comprobar compra anterior</h1>
+              <p role="alert">{{ avisoCompra() }}</p>
+              <p>No iniciaremos otra compra ni repetiremos un envío sin comprobar el resultado.</p>
+              <button type="button" [disabled]="procesando() || !guardada" (click)="resolverCompra()">
+                {{ procesando() ? 'Consultando…' : 'Consultar compra en el servidor' }}
+              </button>
+            }
+          }
+          @case ('enviando') {
+            <h1>Enviando pedido</h1>
+            <p role="status" aria-live="polite">Esperando respuesta del servidor. No cierres esta pantalla ni repitas el envío.</p>
+            <button type="button" disabled>Enviando…</button>
+          }
+          @case ('exito') {
+            @if (pedido(); as p) {
+              <h1>{{ idempotente() ? 'Pedido ya registrado' : 'Pedido registrado' }}</h1>
+              <p role="status" aria-live="polite">{{ idempotente() ? 'El servidor encontró el pedido de esta compra.' : 'Pedido registrado, pendiente de confirmación.' }}</p>
+              <dl class="datos"><dt>Código</dt><dd>{{ p.codigo }}</dd><dt>Estado informado por Backend</dt><dd>{{ p.estado }}</dd><dt>Total</dt><dd>USD {{ p.total }}</dd></dl>
+              @if (p.pago; as pago) {
+                <p>Pago: {{ pago.metodo }} · estado {{ pago.estado }} · USD {{ pago.monto }}</p>
+              }
+              @if (p.detalles; as detalles) {
+                <h2>Productos registrados</h2>
+                @for (l of detalles; track l.id_producto) {
+                  <p class="linea">{{ l.nombre ?? 'Producto ' + l.id_producto }} · {{ l.cantidad }} × USD {{ l.precio_unitario }} <strong>USD {{ l.subtotal }}</strong></p>
+                }
+              }
+              @if (p.historial; as historial) {
+                <h2>Historial del pedido</h2>
+                @for (evento of historial; track $index) {
+                  <p>{{ evento.estado_nuevo }} · {{ evento.fecha_cambio }} UTC</p>
+                }
+              }
+              <p>El pago en efectivo se realiza al entregar; registrar el pedido no significa que esté pagado ni confirmado.</p>
+              <button type="button" (click)="nuevaCompra()">Iniciar otra compra</button>
+              <button type="button" class="enlace" disabled>Cancelar pedido · no habilitado</button>
+            }
+          }
+          @case ('error') {
+            <h1>No se pudo continuar</h1>
+            <p class="error" role="alert">{{ avisoCompra() }}</p>
+            @if (accionError() === 'recotizar' && cotizacion()?.cambios_de_precio?.length) {
+              <p>Los precios pueden haber cambiado. Comprueba el nuevo total antes de registrar.</p>
+            }
+            <button type="button" [disabled]="procesando()" (click)="accion()">
+              {{ procesando() ? 'Consultando…' : accionError() === 'recotizar' ? 'Actualizar precios y cotizar de nuevo' : accionError() === 'consultar' ? 'Consultar compra' : accionError() === 'acceso' ? 'Ir a inicio de sesión' : accionError() === 'revision' ? 'Volver a revisar' : 'Volver al carrito' }}
+            </button>
+            @if (avisoCompra().includes('teléfono')) {
+              <p><a class="enlace-pendiente" aria-disabled="true">Perfil · pendiente de integración</a></p>
+            }
+          }
+          @default {
+            @if (cotizacion(); as c) {
+              <div class="compra-cuerpo">
+                <div>
+                  @switch (vista()) {
+                    @case ('resumen') {
+                      <h1>Resumen cotizado</h1>
+                      <p role="status" class="vigencia">{{ segundos() > 0 ? 'Vigencia: ' + vigencia() : 'Cotización caducada' }}</p>
+                      <p>El precio está fijado durante esta vigencia. La cotización no reserva existencias ni registra el pedido.</p>
+                      @if (avisoCompra()) { <p role="status">{{ avisoCompra() }}</p> }
+                      @for (l of c.detalles; track l.id_producto) {
+                        <p class="linea">{{ l.nombre }} · {{ l.cantidad }} × USD {{ l.precio_unitario }} <strong>USD {{ l.subtotal }}</strong></p>
+                      }
+                      @for (aviso of c.avisos; track aviso.id_producto) {
+                        <p class="advertencia" role="status">Producto {{ aviso.id_producto }}: {{ aviso.aviso === 'sin_existencias' ? 'sin existencias' : 'existencias insuficientes' }}. Disponibles: {{ aviso.disponible ?? 'no informado' }}. Revisa antes de continuar.</p>
+                      }
+                      @if (c.cambios_de_precio?.length) {
+                        <p class="advertencia">Se actualizaron los precios. Revisa el nuevo total antes de continuar.</p>
+                      }
+                      <button type="button" [disabled]="!segundos() || c.avisos.length > 0" (click)="continuar('retiro')">Continuar con retiro</button>
+                      @if (!segundos() || c.avisos.length) {
+                        <button type="button" class="enlace" [disabled]="procesando()" (click)="cotizar(true)">Actualizar precios y cotizar de nuevo</button>
+                      }
+                    }
+                    @case ('retiro') {
+                      <h1>Datos para retirar</h1>
+                      <p>Retiro en el establecimiento. La ubicación del local se mostrará cuando el Backend publique su dirección configurada; no se inventa un mapa ni una dirección.</p>
+                      <p><strong>Teléfono de contacto del perfil:</strong> no disponible en la API de perfil actual. El Backend lo verificará al registrar.</p>
+                      <p>Si falta o no es válido, el pedido no se registrará; la edición de Perfil está pendiente de integración.</p>
+                      <button type="button" (click)="continuar('pago')">Continuar al pago</button>
+                    }
+                    @case ('pago') {
+                      <h1>Método de pago</h1>
+                      <p><strong>Efectivo al retirar.</strong> El pago no se confirma al registrar el pedido.</p>
+                      <p>Banca móvil: no habilitado.</p>
+                      <button type="button" (click)="continuar('revision')">Revisar pedido</button>
+                    }
+                    @case ('revision') {
+                      <h1>Revisar y registrar</h1>
+                      <p>Retiro en el local · Pago en efectivo · Sujeto a horario, existencias, teléfono y verificación de edad por el Backend.</p>
+                      <label for="observaciones">Observaciones (opcional, máximo 500 caracteres)</label>
+                      <textarea id="observaciones" rows="3" maxlength="500" [value]="observaciones()" (input)="observaciones.set($any($event.target).value)"></textarea>
+                      <p class="vigencia" role="status">{{ segundos() > 0 ? 'Vigencia: ' + vigencia() : 'Cotización caducada' }}</p>
+                      <button type="button" [disabled]="procesando() || !segundos()" (click)="registrar()">Registrar pedido · USD {{ c.total_cotizado }}</button>
+                      @if (!segundos()) { <button type="button" class="enlace" (click)="cotizar(true)">Actualizar precios y cotizar de nuevo</button> }
+                    }
+                  }
+                </div>
+                <aside class="resumen-fijo" aria-label="Total cotizado">
+                  <h2>Tu cotización</h2>
+                  <dl class="datos"><dt>Subtotal</dt><dd>USD {{ c.subtotal }}</dd><dt>Entrega</dt><dd>USD {{ c.costo_entrega }}</dd><dt>Total</dt><dd><strong>USD {{ c.total_cotizado }}</strong></dd></dl>
+                  <p>Retiro · efectivo</p>
+                </aside>
+              </div>
+            }
+          }
+        }
+      </section>
     }
   </main>
 </ion-content>

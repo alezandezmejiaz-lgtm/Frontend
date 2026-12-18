@@ -1,0 +1,118 @@
+import { TestBed } from '@angular/core/testing';
+import { PedidosService, PedidoError, type Cotizacion } from './pedidos.service';
+import { SesionService } from '../acceso/sesion.service';
+import { Capacitor } from '@capacitor/core';
+import { apiUrl } from './api-base';
+
+// DOBLES DECLARADOS de E17/E1: respuestas simuladas; no son pruebas de integración real con Backend.
+const c: Cotizacion = {
+  token: 'cotizacion.firmada', id_cotizacion: 'compra', emitida_en: '2026-12-17T10:00:00.000Z',
+  vigente_hasta: '2026-12-17T10:10:00.000Z', hora_servidor: '2026-12-17T10:00:00.000Z',
+  vigencia_segundos: 600, modalidad_entrega: 'retiro',
+  detalles: [{ id_producto: '12', nombre: 'Producto de prueba', cantidad: 2, precio_unitario: '12.50', subtotal: '25.00' }],
+  subtotal: '25.00', costo_entrega: '0.00', total_cotizado: '25.00', avisos: [{ id_producto: '12', aviso: 'sin_existencias', disponible: 0 }],
+};
+const pedido = { id_pedido: '19', codigo: 'PED-EJEMPLO', estado: 'pendiente', total: '25.00', fecha_pedido: '2026-12-17T10:00:00.000Z' };
+const simular = (cuerpo: unknown, estado = 200, headers?: HeadersInit) =>
+  new Response(JSON.stringify(cuerpo), { status: estado, headers });
+
+describe('PedidosService · contrato Rev. 4', () => {
+  const invalidarDoble = vi.fn();
+  const credencialDoble = { token: 'jwt-en-memoria', generacion: 1 };
+  const sesion = {
+    get credencial() { return credencialDoble.token; },
+    invalidar: invalidarDoble,
+    capturarCredencial: vi.fn(() => ({ ...credencialDoble })),
+    credencialVigente: vi.fn((c: { token: string; generacion: number }) => c.token === credencialDoble.token && c.generacion === credencialDoble.generacion),
+    invalidarSiVigente: vi.fn((c: { token: string; generacion: number }) => {
+      if (c.token !== credencialDoble.token || c.generacion !== credencialDoble.generacion) return false;
+      invalidarDoble();
+      return true;
+    }),
+  };
+  beforeEach(() => {
+    credencialDoble.token = 'jwt-en-memoria';
+    credencialDoble.generacion = 1;
+    TestBed.configureTestingModule({ providers: [{ provide: SesionService, useValue: sesion }] });
+  });
+  afterEach(() => { vi.restoreAllMocks(); sesion.invalidar.mockClear(); sesion.invalidarSiVigente.mockClear(); });
+
+  it('E17 envía solo líneas, retiro y cotización anterior; no manda precios ni token en URL', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ cotizacion: c }));
+    const resultado = await TestBed.inject(PedidosService).cotizar([{ id_producto: '12', cantidad: 2 }], 'anterior.firmada');
+    expect(resultado).toEqual({ cotizacion: c });
+    const [url, opciones] = fetchDoble.mock.calls[0];
+    expect(url).toBe('/api/cotizaciones');
+    expect(JSON.parse(opciones?.body as string)).toEqual({ modalidad_entrega: 'retiro', detalles: [{ id_producto: '12', cantidad: 2 }], cotizacion_anterior: 'anterior.firmada' });
+    expect(opciones?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer jwt-en-memoria' }));
+  });
+
+  it('E1 usa token y total cotizado, reconoce 201 pendiente y 200 idempotente', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(simular({ pedido, idempotente: false }, 201))
+      .mockResolvedValueOnce(simular({ pedido, idempotente: true }, 200));
+    const servicio = TestBed.inject(PedidosService);
+    expect((await servicio.registrar(c, 'Dejar en caja')).idempotente).toBe(false);
+    expect((await servicio.registrar(c, 'Dejar en caja')).idempotente).toBe(true);
+    expect(JSON.parse(fetchDoble.mock.calls[0][1]?.body as string)).toEqual({ cotizacion: c.token, total_cotizado: '25.00', metodo_pago: 'efectivo', observaciones: 'Dejar en caja' });
+  });
+
+  it('401 invalida sesión; 409 y 422 conservan códigos, 503 y desconexión se distinguen', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(simular({ error: 'sesion_no_valida' }, 401))
+      .mockResolvedValueOnce(simular({ error: 'cotizacion_caducada', detalle: { vigente_hasta: c.vigente_hasta } }, 409))
+      .mockResolvedValueOnce(simular({ error: 'edad_no_verificada' }, 422))
+      .mockResolvedValueOnce(simular({ error: 'no_disponible' }, 503, { 'Retry-After': '3' }))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    const servicio = TestBed.inject(PedidosService);
+    for (const codigo of ['sesion_no_valida', 'cotizacion_caducada', 'edad_no_verificada', 'no_disponible', 'sin_conexion']) {
+      await expect(servicio.registrar(c, '')).rejects.toMatchObject({ codigo });
+    }
+    expect(sesion.invalidar).toHaveBeenCalledOnce();
+    expect(fetchDoble).toHaveBeenCalledTimes(5);
+    expect(new PedidoError(503, 'no_disponible', undefined, 3).retryAfter).toBe(3);
+  });
+
+  it('E17 identifica pedido ya existente sin inventar un nuevo pedido', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ pedido_existente: pedido }));
+    expect(await TestBed.inject(PedidosService).cotizar([{ id_producto: '12', cantidad: 2 }], c.token)).toEqual({ pedido_existente: pedido });
+  });
+
+  it('E2 lee lista propia paginada y E3 detalle propio; 404 no revela pedido ajeno', async () => {
+    const detalle = { ...pedido, modalidad_entrega: 'retiro', subtotal: '25.00', costo_entrega: '0.00',
+      observaciones: null, detalles: c.detalles, pago: { metodo: 'efectivo', estado: 'pendiente', monto: '25.00' },
+      historial: [{ estado_anterior: null, estado_nuevo: 'pendiente', fecha_cambio: pedido.fecha_pedido }] };
+    const fetchDoble = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular({ datos: [pedido], paginacion: { pagina: 1, limite: 20, total: 1 } }))
+      .mockResolvedValueOnce(simular({ pedido: detalle }))
+      .mockResolvedValueOnce(simular({ error: 'no_encontrado' }, 404));
+    const servicio = TestBed.inject(PedidosService);
+    expect((await servicio.listar()).paginacion.total).toBe(1);
+    expect((await servicio.detalle('19')).pago.estado).toBe('pendiente');
+    await expect(servicio.detalle('20')).rejects.toMatchObject({ estado: 404, codigo: 'no_encontrado' });
+    expect(fetchDoble.mock.calls.map(([url]) => url)).toEqual([
+      '/api/pedidos', '/api/pedidos/19', '/api/pedidos/20',
+    ]);
+    await expect(servicio.detalle('../20')).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+  });
+
+  it('base compartida same-origin: Bearer solo al /api previsto; Android sin HTTPS falla cerrado', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ cotizacion: c }));
+    expect(apiUrl('/cotizaciones')).toBe('/api/cotizaciones');
+    expect(apiUrl('/usuarios/perfil')).toBe('/api/usuarios/perfil');
+    await TestBed.inject(PedidosService).cotizar([{ id_producto: '12', cantidad: 2 }]);
+    expect(fetchDoble.mock.calls[0][0]).toBe('/api/cotizaciones');
+    expect(fetchDoble.mock.calls[0][1]?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer jwt-en-memoria' }));
+    const nativa = vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    await expect(TestBed.inject(PedidosService).cotizar([{ id_producto: '12', cantidad: 2 }])).rejects.toMatchObject({ codigo: 'sin_conexion' });
+    expect(fetchDoble).toHaveBeenCalledTimes(1);
+    nativa.mockRestore();
+  });
+
+  it('401 sin cuerpo o con JSON mal formado invalida sesión antes de interpretar respuesta', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response('{', { status: 401 }));
+    const servicio = TestBed.inject(PedidosService);
+    await expect(servicio.registrar(c, '')).rejects.toMatchObject({ estado: 401, codigo: 'sesion_no_valida' });
+    await expect(servicio.registrar(c, '')).rejects.toMatchObject({ estado: 401, codigo: 'sesion_no_valida' });
+    expect(sesion.invalidar).toHaveBeenCalledTimes(2);
+  });
+});

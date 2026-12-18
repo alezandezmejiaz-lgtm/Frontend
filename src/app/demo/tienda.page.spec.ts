@@ -1,0 +1,369 @@
+import { TestBed } from '@angular/core/testing';
+import { provideRouter, Router } from '@angular/router';
+import { TiendaPage } from './tienda.page';
+import { PedidosService, PedidoError, type Cotizacion } from './pedidos.service';
+import { SesionService } from '../acceso/sesion.service';
+import { EstadoCompra } from './compra-estado';
+
+// DOBLES DECLARADOS de E17/E1 y sesión. Las pruebas NO comprueban una integración Backend real.
+const cotizacion = {
+  token: `${btoa(JSON.stringify({ id_cotizacion: 'cotizacion', lineas: [{ id_producto: '1', cantidad: 1 }] })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')}.firma`,
+  id_cotizacion: 'cotizacion', emitida_en: '2026-12-17T10:00:00.000Z',
+  vigente_hasta: '2026-12-17T10:10:00.000Z', hora_servidor: '2026-12-17T10:00:00.000Z',
+  vigencia_segundos: 600, modalidad_entrega: 'retiro', detalles: [{ id_producto: '1', nombre: 'Producto ficticio', cantidad: 1, precio_unitario: '12.50', subtotal: '12.50' }],
+  subtotal: '12.50', costo_entrega: '0.00', total_cotizado: '12.50', avisos: [],
+} as Cotizacion;
+const pedido = { id_pedido: '1', codigo: 'PED-PRUEBA', estado: 'pendiente', total: '12.50', fecha_pedido: '2026-12-17T10:00:00.000Z' };
+
+describe('TiendaPage · retiro y efectivo', () => {
+  const sesion = { credencial: 'jwt-doble', sujeto: '1', cerrar: vi.fn().mockResolvedValue(undefined) };
+  const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn() };
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    sesion.credencial = 'jwt-doble';
+    sesion.sujeto = '1';
+    servicio.cotizar.mockReset().mockResolvedValue({ cotizacion });
+    servicio.registrar.mockReset().mockResolvedValue({ pedido, idempotente: false });
+    sesion.cerrar.mockClear();
+    servicio.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
+    servicio.detalle.mockReset().mockResolvedValue({ ...pedido, pago: { metodo: 'efectivo', estado: 'pendiente', monto: '12.50' } });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ datos: [] }), { status: 200 }));
+    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }] });
+  });
+  afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
+
+  async function abrir() {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    pagina.carrito.set([{ producto: { id: 1, nombre: 'Producto ficticio', categoria: 'Prueba', presentacion: 'Unidad', precio: 12.5, disponible: true, stock: 2, imagen: '' }, cantidad: 1 }]);
+    await pagina.cotizar();
+    pagina.continuar('retiro');
+    pagina.continuar('pago');
+    pagina.continuar('revision');
+    fixture.detectChanges();
+    return { fixture, pagina };
+  }
+
+  it('cotiza y presenta retiro/efectivo sin mostrar precio inventado ni confirmación ficticia', async () => {
+    const { fixture, pagina } = await abrir();
+    expect(servicio.cotizar).toHaveBeenCalledWith([{ id_producto: '1', cantidad: 1 }], undefined);
+    expect(pagina.vista()).toBe('revision');
+    expect(fixture.nativeElement.textContent).toContain('USD 12.50');
+    expect(fixture.nativeElement.textContent).toContain('Retiro en el local');
+  });
+
+  it('bloquea doble envío, registra 201 pendiente y 200 idempotente sin declararlo confirmado', async () => {
+    const { fixture, pagina } = await abrir();
+    let liberar!: (valor: unknown) => void;
+    servicio.registrar.mockImplementationOnce(() => new Promise((resolver) => { liberar = resolver; }));
+    const envio = pagina.registrar();
+    await pagina.registrar();
+    expect(servicio.registrar).toHaveBeenCalledTimes(1);
+    expect(pagina.vista()).toBe('enviando');
+    liberar({ pedido, idempotente: false });
+    await envio;
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('pendiente de confirmación');
+    expect(TestBed.inject(EstadoCompra).leer('1')?.fase).toBe('enviado');
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+    await pagina.nuevaCompra();
+    const segunda = await abrir();
+    servicio.registrar.mockResolvedValue({ pedido, idempotente: true });
+    await segunda.pagina.registrar();
+    segunda.fixture.detectChanges();
+    expect(segunda.fixture.nativeElement.textContent).toContain('Pedido ya registrado');
+  });
+
+  it('tras desconexión mantiene resultado desconocido y al reabrir exige consulta E17 antes de otra compra', async () => {
+    const { pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(0, 'sin_conexion'));
+    await pagina.registrar();
+    expect(pagina.vista()).toBe('incierto');
+    expect(pagina.guardada?.fase).toBe('resultado_desconocido');
+    const nueva = TestBed.createComponent(TiendaPage).componentInstance;
+    nueva.ngOnInit();
+    expect(nueva.vista()).toBe('incierto');
+    await nueva.cotizar();
+    expect(servicio.cotizar).toHaveBeenCalledTimes(1);
+    servicio.cotizar.mockResolvedValueOnce({ pedido_existente: pedido });
+    await nueva.resolverCompra();
+    expect(servicio.listar).toHaveBeenCalledTimes(2);
+    expect(servicio.detalle).toHaveBeenCalledWith('1');
+    expect(servicio.cotizar).toHaveBeenCalledWith([{ id_producto: '1', cantidad: 1 }], cotizacion.token);
+    expect(nueva.vista()).toBe('exito');
+    nueva.ngOnDestroy();
+  });
+
+  it('422 edad bloquea sin prometer mecanismo, y 409 horario no crea pedido', async () => {
+    const { pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(422, 'edad_no_verificada'));
+    await pagina.registrar();
+    expect(pagina.avisoCompra()).toContain('Bloqueo informativo');
+    expect(pagina.vista()).toBe('error');
+    servicio.cotizar.mockResolvedValueOnce({ cotizacion: { ...cotizacion, identidad_compra: 'heredada' } });
+    await pagina.resolverCompra();
+    pagina.continuar('retiro');
+    pagina.continuar('pago');
+    pagina.continuar('revision');
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(409, 'fuera_de_horario'));
+    await pagina.registrar();
+    expect(pagina.avisoCompra()).toContain('fuera de horario');
+    expect(pagina.pedido()).toBeNull();
+  });
+
+  it('401 caducada lleva al acceso y 429 impide continuar hasta reintento manual', async () => {
+    const { pagina } = await abrir();
+    pagina.observaciones.set('Privado tras vencimiento');
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
+    await pagina.registrar();
+    expect(pagina.accionError()).toBe('acceso');
+    expect(pagina.avisoCompra()).toContain('sesión venció');
+    expect(TestBed.inject(EstadoCompra).leer('1')).toEqual({ fase: 'resultado_desconocido', token: cotizacion.token });
+    servicio.cotizar.mockResolvedValueOnce({ cotizacion: { ...cotizacion, identidad_compra: 'heredada' } });
+    await pagina.resolverCompra();
+    pagina.continuar('retiro');
+    pagina.continuar('pago');
+    pagina.continuar('revision');
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(429, 'demasiados_intentos', undefined, 10));
+    await pagina.registrar();
+    expect(pagina.avisoCompra()).toContain('Demasiados intentos');
+    expect(pagina.pedido()).toBeNull();
+  });
+
+  it('DP-31: un 409 mutable no habilita otra identidad mientras otra solicitud confirma después', async () => {
+    const { pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(409, 'producto_no_disponible'));
+    await pagina.registrar();
+    expect(pagina.guardada?.fase).toBe('resultado_desconocido');
+    pagina.carrito.set([{ producto: { id: 1, nombre: 'Producto ficticio', categoria: 'Prueba', presentacion: 'Unidad', precio: 12.5, disponible: true, stock: 2, imagen: '' }, cantidad: 2 }]);
+    await pagina.cotizar();
+    expect(servicio.cotizar).toHaveBeenCalledTimes(1);
+    expect(pagina.vista()).toBe('incierto');
+    expect(pagina.guardada?.id_pedido).toBeUndefined();
+    expect(pagina.procesando()).toBe(false);
+    // La otra solicitud termina COMMIT después de nuestro 409: E17 con la identidad previa la encuentra.
+    servicio.cotizar.mockResolvedValueOnce({ pedido_existente: pedido });
+    await pagina.resolverCompra();
+    expect(servicio.listar).toHaveBeenCalledTimes(2);
+    expect(servicio.cotizar).toHaveBeenCalledTimes(2);
+    expect(servicio.cotizar).toHaveBeenLastCalledWith([{ id_producto: '1', cantidad: 1 }], cotizacion.token);
+    expect(pagina.vista()).toBe('exito');
+    expect(servicio.registrar).toHaveBeenCalledTimes(1);
+  });
+
+  it('DP-31: si E17 no encuentra el COMMIT, solo permite reenviar la identidad heredada', async () => {
+    const { pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(409, 'fuera_de_horario'));
+    await pagina.registrar();
+    const heredada = { ...cotizacion, token: 'nueva.firma', identidad_compra: 'heredada' };
+    servicio.cotizar.mockResolvedValueOnce({ cotizacion: heredada });
+    await pagina.resolverCompra();
+    expect(pagina.guardada?.fase).toBe('resultado_desconocido');
+    pagina.continuar('retiro'); pagina.continuar('pago'); pagina.continuar('revision');
+    await pagina.registrar();
+    expect(servicio.registrar).toHaveBeenLastCalledWith(heredada, '');
+    expect(servicio.cotizar).toHaveBeenLastCalledWith([{ id_producto: '1', cantidad: 1 }], cotizacion.token);
+  });
+
+  it('cierre voluntario incierto exige confirmar y borra memoria y claves heredadas', async () => {
+    const { pagina } = await abrir();
+    pagina.observaciones.set('Privado');
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(0, 'sin_conexion'));
+    await pagina.registrar();
+    vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    await pagina.cerrarSesion();
+    expect(servicio.listar).toHaveBeenCalledTimes(2);
+    expect(servicio.cotizar).toHaveBeenCalledWith([{ id_producto: '1', cantidad: 1 }], cotizacion.token);
+    expect(pagina.confirmarCierre()).toBe(true);
+    expect(pagina.avisoCompra()).toContain('resultado incierto');
+    expect(TestBed.inject(EstadoCompra).leer('1')?.cotizacion?.token).toBe(cotizacion.token);
+    expect(sesion.cerrar).not.toHaveBeenCalled();
+    await pagina.cerrarSesion(); // El botón general NO confirma el cierre.
+    expect(sesion.cerrar).not.toHaveBeenCalled();
+    pagina.continuarSinCerrar();
+    expect(pagina.confirmarCierre()).toBe(false);
+    await pagina.cerrarSesion();
+    expect(pagina.confirmarCierre()).toBe(true);
+    localStorage.setItem('currinchero:compra:1', cotizacion.token);
+    sessionStorage.setItem('currinchero:compra:2', 'observaciones privadas');
+    await pagina.cerrarSesion(true);
+    expect(sesion.cerrar).toHaveBeenCalledOnce();
+    expect(TestBed.inject(EstadoCompra).leer('1')).toBeNull();
+    expect(pagina.observaciones()).toBe('');
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it('al abrir el alertdialog enfoca la acción segura, atrapa Tab y devuelve el foco al cancelar', async () => {
+    const { fixture, pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(0, 'sin_conexion'));
+    await pagina.registrar();
+    fixture.detectChanges();
+    const origen = (fixture.nativeElement as HTMLElement).querySelector('header button:last-of-type') as HTMLButtonElement;
+    origen.focus();
+    expect(document.activeElement).toBe(origen);
+    await pagina.cerrarSesion();
+    fixture.detectChanges();
+    const dialogo = (fixture.nativeElement as HTMLElement).querySelector('[role="alertdialog"]') as HTMLElement;
+    expect(dialogo.getAttribute('aria-modal')).toBe('true');
+    expect(dialogo.getAttribute('aria-labelledby')).toBe('titulo-cierre-incierto');
+    expect(dialogo.getAttribute('aria-describedby')).toBe('descripcion-cierre-incierto');
+    const [cancelar, confirmar] = [...dialogo.querySelectorAll('button')] as HTMLButtonElement[];
+    await vi.waitFor(() => expect(document.activeElement).toBe(cancelar));
+    cancelar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(confirmar);
+    confirmar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(cancelar);
+    cancelar.click();
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(document.activeElement).toBe(origen));
+    expect(pagina.confirmarCierre()).toBe(false);
+    expect(sesion.cerrar).not.toHaveBeenCalled();
+  });
+
+  it('Escape cancela el cierre incierto y devuelve foco al botón original sin borrar seguimiento', async () => {
+    const { fixture, pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(0, 'sin_conexion'));
+    await pagina.registrar();
+    fixture.detectChanges();
+    const origen = (fixture.nativeElement as HTMLElement).querySelector('header button:last-of-type') as HTMLButtonElement;
+    origen.focus();
+    await pagina.cerrarSesion();
+    fixture.detectChanges();
+    const cancelar = (fixture.nativeElement as HTMLElement).querySelector('[role="alertdialog"] button') as HTMLButtonElement;
+    await vi.waitFor(() => expect(document.activeElement).toBe(cancelar));
+    cancelar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(document.activeElement).toBe(origen));
+    expect(pagina.confirmarCierre()).toBe(false);
+    expect(TestBed.inject(EstadoCompra).leer('1')?.fase).toBe('resultado_desconocido');
+    expect(sesion.cerrar).not.toHaveBeenCalled();
+  });
+
+  it('cierre voluntario resuelto por E2/E17/E3 no pide confirmación ni conserva token', async () => {
+    const { pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(0, 'sin_conexion'));
+    await pagina.registrar();
+    servicio.cotizar.mockResolvedValueOnce({ pedido_existente: pedido });
+    vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    await pagina.cerrarSesion();
+    expect(servicio.listar).toHaveBeenCalledTimes(2);
+    expect(servicio.detalle).toHaveBeenCalledWith('1');
+    expect(pagina.confirmarCierre()).toBe(false);
+    expect(sesion.cerrar).toHaveBeenCalledOnce();
+    expect(TestBed.inject(EstadoCompra).leer('1')).toBeNull();
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it('cierre de compra enviada verifica E3 antes de descartar el estado', async () => {
+    const { pagina } = await abrir();
+    await pagina.registrar();
+    vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    await pagina.cerrarSesion();
+    expect(servicio.detalle).toHaveBeenCalledTimes(2);
+    expect(sesion.cerrar).toHaveBeenCalledOnce();
+    expect(TestBed.inject(EstadoCompra).leer('1')).toBeNull();
+  });
+
+  it('sin estado tras recarga E2 avisa pedido pendiente reciente; no bloquea otra cotización', async () => {
+    const fecha = '2026-12-18T10:00:00.000Z';
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(fecha) + 2 * 60 * 1000);
+    servicio.listar.mockResolvedValue({ datos: [{ ...pedido, fecha_pedido: fecha }], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    const { fixture, pagina } = await abrir();
+    fixture.detectChanges();
+    expect(pagina.pedidoReciente()?.codigo).toBe('PED-PRUEBA');
+    expect(fixture.nativeElement.textContent).toContain('pedido propio pendiente reciente');
+    expect(servicio.cotizar).toHaveBeenCalledTimes(1);
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it('401 permite reautenticar mismo titular sin recarga; cambiar titular elimina el token', async () => {
+    const { pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
+    await pagina.registrar();
+    const estado = TestBed.inject(EstadoCompra);
+    expect(estado.leer('1')).toEqual({ token: cotizacion.token, fase: 'resultado_desconocido' });
+    const nueva = TestBed.createComponent(TiendaPage).componentInstance;
+    nueva.ngOnInit();
+    expect(nueva.guardada).toEqual({ token: cotizacion.token, fase: 'resultado_desconocido' });
+    nueva.ngOnDestroy();
+    estado.vincular('2'); // Equivale a perfil Usuario verificado por SesionService.
+    expect(estado.leer('2')).toBeNull();
+    expect(estado.leer('1')).toBeNull();
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it('respuesta E1 de sesión anterior no guarda cotización antigua en la compra de otro titular', async () => {
+    const { pagina } = await abrir();
+    let fallar!: (error: PedidoError) => void;
+    servicio.registrar.mockImplementationOnce(() => new Promise((_resolve, reject) => { fallar = reject; }));
+    const envio = pagina.registrar();
+    const estado = TestBed.inject(EstadoCompra);
+    estado.vincular('2');
+    estado.guardar('2', { fase: 'sin_enviar', token: 'compra-nueva.firma' });
+    sesion.sujeto = '2';
+    fallar(new PedidoError(0, 'sesion_reemplazada'));
+    await envio;
+    expect(estado.leer('2')).toEqual({ fase: 'sin_enviar', token: 'compra-nueva.firma' });
+    expect(pagina.pedido()).toBeNull();
+    expect(pagina.guardada).toBeNull();
+    expect(pagina.vista()).toBe('catalogo');
+  });
+
+  it('401 E17 elimina la cotización sin enviar y sus observaciones antes de ofrecer acceso', async () => {
+    const { pagina } = await abrir();
+    pagina.observaciones.set('Dato privado');
+    servicio.cotizar.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
+    await pagina.cotizar(true);
+    expect(localStorage.getItem('currinchero:compra:1')).toBeNull();
+    expect(pagina.observaciones()).toBe('');
+    expect(pagina.accionError()).toBe('acceso');
+  });
+
+  it('401 E17 tras E1 incierto conserva solo fase y token, sin observaciones', async () => {
+    const { pagina } = await abrir();
+    pagina.observaciones.set('Dato privado');
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(409, 'fuera_de_horario'));
+    await pagina.registrar();
+    servicio.cotizar.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
+    await pagina.resolverCompra();
+    expect(TestBed.inject(EstadoCompra).leer('1')).toEqual({ fase: 'resultado_desconocido', token: cotizacion.token });
+    expect(pagina.accionError()).toBe('acceso');
+  });
+
+  it('401 E2 reduce compra incierta antes de navegar; no consulta E17', async () => {
+    const { pagina } = await abrir();
+    pagina.observaciones.set('Dato privado');
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(0, 'sin_conexion'));
+    await pagina.registrar();
+    servicio.listar.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
+    await pagina.resolverCompra();
+    expect(TestBed.inject(EstadoCompra).leer('1')).toEqual({ fase: 'resultado_desconocido', token: cotizacion.token });
+    expect(pagina.accionError()).toBe('acceso');
+    expect(servicio.cotizar).toHaveBeenCalledTimes(1);
+  });
+
+  it('401 E3 al resolver compra incierta reduce token; nunca muestra pedido ajeno', async () => {
+    const { pagina } = await abrir();
+    pagina.observaciones.set('Dato privado');
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(0, 'sin_conexion'));
+    await pagina.registrar();
+    servicio.cotizar.mockResolvedValueOnce({ pedido_existente: pedido });
+    servicio.detalle.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
+    await pagina.resolverCompra();
+    expect(TestBed.inject(EstadoCompra).leer('1')).toEqual({ fase: 'resultado_desconocido', token: cotizacion.token });
+    expect(pagina.pedido()).toBeNull();
+    expect(pagina.accionError()).toBe('acceso');
+  });
+
+  it('401 E3 tras E1 confirmado elimina resultado resuelto y obliga a reautenticar', async () => {
+    const { pagina } = await abrir();
+    servicio.detalle.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
+    await pagina.registrar();
+    expect(localStorage.getItem('currinchero:compra:1')).toBeNull();
+    expect(pagina.pedido()).toBeNull();
+    expect(pagina.accionError()).toBe('acceso');
+  });
+});

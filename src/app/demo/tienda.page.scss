@@ -2,7 +2,7 @@ main{padding:calc(env(safe-area-inset-top) + 32px) 16px 32px;background:#f8f9fa;
 header,form,nav,.linea{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 header img{height:56px;margin-right:auto}
 input{flex:1;padding:12px;border:1px solid #778497;border-radius:8px;background:#fff;color:#171717}
-button{min-height:44px;padding:0 14px;border:0;border-radius:6px;background:#c62828;color:#fff;font-weight:700}
+button{min-width:44px;min-height:44px;padding:0 14px;border:0;border-radius:6px;background:#c62828;color:#fff;font-weight:700}
 button:disabled{background:#778497}
 .enlace{background:none;color:#1565c0}
 .chip{background:#fff;color:#1565c0;border:1px solid #dce3eb}
@@ -17,3 +17,26 @@ h2{font-size:14px;margin:4px 0}
 .linea{padding:8px 0;border-bottom:1px solid #dce3eb}
 .linea span{flex:1 1 100%}
 .total{font-weight:700}
+button:focus-visible,textarea:focus-visible,a:focus-visible{outline:3px solid #1565c0;outline-offset:3px}
+button:hover:not(:disabled){filter:brightness(.93)}
+button:disabled{cursor:not-allowed}
+.compra{max-width:1040px;margin:24px auto;padding:24px;background:#fff;border:1px solid #dce3eb;border-radius:12px}
+.compra h1{margin:0 0 16px;font-size:clamp(1.5rem,3vw,2rem);color:#16253a}
+.compra h2{font-size:1.1rem}
+.compra p{line-height:1.5;max-width:70ch}
+.compra button{margin:8px 8px 8px 0;min-width:48px;min-height:48px}
+.compra-cuerpo{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,290px);gap:32px}
+.resumen-fijo{padding:16px;background:#e3edf8;border-radius:12px;align-self:start}
+.resumen-fijo h2{margin-top:0}
+.datos{display:grid;grid-template-columns:1fr auto;gap:12px;margin:18px 0}
+.datos dt,.datos dd{margin:0;overflow-wrap:anywhere}
+.datos dd{text-align:right;font-variant-numeric:tabular-nums}
+.compra .linea{justify-content:space-between;min-width:0;overflow-wrap:anywhere}
+.vigencia{display:inline-block;padding:8px 12px;background:#fff4d6;color:#6e4300;border-radius:6px;font-weight:700;font-variant-numeric:tabular-nums}
+.advertencia{background:#fff1e3;color:#823700;padding:12px;border-radius:6px}
+.compra .error{background:#fdebec;padding:12px;border-radius:6px;color:#a91e1e}
+.compra label{display:block;font-weight:700;margin:16px 0 8px}
+.compra textarea{display:block;width:100%;max-width:620px;min-height:90px;border:1px solid #778497;border-radius:6px;padding:12px;font:inherit;color:#171717;background:#fff}
+.enlace-pendiente{color:#526175;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:720px){.compra{margin:16px 0;padding:16px}.compra-cuerpo{grid-template-columns:1fr;gap:16px}.resumen-fijo{grid-row:1}.compra button{width:100%;margin:8px 0}}
+@media(min-width:768px){.rejilla{grid-template-columns:repeat(4,minmax(0,1fr))}main{padding-left:32px;padding-right:32px}}
