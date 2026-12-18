@@ -1,6 +1,5 @@
 import { Injectable } from '@angular/core';
-import { Capacitor } from '@capacitor/core';
-import { environment } from '../../environments/environment';
+import { apiUrl } from '../demo/api-base';
 
 export interface Usuario {
   id: number;
@@ -61,7 +60,6 @@ export class TiendaApiError extends Error {
 export class TiendaApiService {
   // La memoria evita persistir JWT en localStorage o en almacenamiento Android sin cifrar.
   private token: string | null = null;
-  private readonly base = environment.apiBaseUrl.replace(/\/$/, '');
 
   get autenticado(): boolean {
     return this.token !== null;
@@ -128,18 +126,15 @@ export class TiendaApiService {
   }
 
   private async request<T = void>(path: string, options: RequestInit = {}): Promise<T> {
-    // Una ruta relativa funciona en web detrás del proxy; en Capacitor apuntaría a
-    // capacitor://localhost, NO al Backend. Fallar explícitamente hasta configurar HTTPS.
-    if (Capacitor.isNativePlatform() && !/^https:\/\//i.test(this.base)) {
-      throw new Error('La URL HTTPS del Backend para Android aún no está configurada.');
-    }
+    // Resolver antes de fetch impide que una URL relativa termine en el origen de Capacitor.
+    const url = apiUrl(path);
     const headers = new Headers(options.headers);
     headers.set('Accept', 'application/json');
     if (options.body) headers.set('Content-Type', 'application/json');
     if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
     let response: Response;
     try {
-      response = await fetch(`${this.base}${path}`, {
+      response = await fetch(url, {
         ...options,
         headers,
         cache: 'no-store',

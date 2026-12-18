@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <domain-config cleartextTrafficPermitted="true">
+    <!-- No instalar una CA de usuario ni relajar TLS global: solo localhost en debug. -->
+    <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="false">localhost</domain>
+        <trust-anchors>
+            <!-- El propietario copia aquí SOLO la hoja pública DER; sin .pfx ni clave. -->
+            <certificates src="@raw/proxy_localhost" />
+        </trust-anchors>
     </domain-config>
 </network-security-config>
