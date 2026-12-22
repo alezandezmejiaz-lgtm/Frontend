@@ -80,12 +80,14 @@ describe('AccesoPage (identidad)', () => {
     expect(pagina.formulario.controls.contrasena.value).toBe('');
   });
 
-  it('informa el correo duplicado (409)', async () => {
+  it('muestra un aviso genérico ante el 409 sin confirmar el correo', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ error: 'correo_duplicado' }), { status: 409 }));
     const pagina = TestBed.createComponent(AccesoPage).componentInstance;
     registro(pagina);
     await pagina.enviar();
-    expect(pagina.aviso()).toBe('Ya existe una cuenta con ese correo.');
+    expect(pagina.aviso()).toBe('No se pudo completar el registro con esos datos. Revise la información o inicie sesión si ya tiene una cuenta.');
+    expect(pagina.aviso()).not.toContain('existe');
+    expect(pagina.aviso()).not.toContain('ese correo');
     expect(pagina.formulario.controls.contrasena.value).toBe('');
   });
 

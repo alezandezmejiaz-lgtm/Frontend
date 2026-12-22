@@ -132,7 +132,8 @@ export class AccesoPage implements OnInit, OnDestroy {
   private mensajeError(error: unknown): string {
     if (!(error instanceof AccesoError)) return 'El servicio no está disponible.';
     if (error.estado === 0) return 'No se puede conectar';
-    if (error.estado === 409) return 'Ya existe una cuenta con ese correo.';
+    // Mensaje genérico; el HTTP 409 del Backend sigue observable: persiste riesgo residual de enumeración de cuentas, que debe controlarse en el Backend con limitadores.
+    if (error.estado === 409) return 'No se pudo completar el registro con esos datos. Revise la información o inicie sesión si ya tiene una cuenta.';
     if (error.codigo === 'edad_no_permitida') return 'Debes tener al menos 18 años para registrarte.';
     if (error.estado === 401) return 'Correo o contraseña no válidos.';
     if (error.estado === 429) return 'Demasiados intentos. Espere unos minutos.';
