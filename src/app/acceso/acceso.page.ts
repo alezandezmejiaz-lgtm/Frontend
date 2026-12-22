@@ -69,6 +69,7 @@ export class AccesoPage implements OnInit, OnDestroy {
   });
 
   ngOnInit(): void {
+    if (this.sesion.tomarAvisoCambioContrasena()) this.aviso.set('Su contraseña fue actualizada. Inicie sesión con la nueva.');
     if (!revelacionMostrada) {
       revelacionMostrada = true;
       this.revelacion.set(true);
@@ -79,8 +80,8 @@ export class AccesoPage implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     clearTimeout(this.temporizador);
     this.formulario.reset();
-  }
     this.formularioRecuperacion.reset();
+  }
 
   cambiarModo(modo: Modo): void {
     if (this.procesando()) return;
@@ -169,25 +170,24 @@ export class AccesoPage implements OnInit, OnDestroy {
   }
 
   abrirRecuperacion(evento: Event): void {
-    this.focoPrevio = evento.currentTarget as HTMLElement;
     if (this.procesando() || this.recuperando()) return;
-    this.recuperacion?.nativeElement.showModal();
+    this.focoPrevio = evento.currentTarget as HTMLElement;
     this.avisoRecuperacion.set(null);
+    this.recuperacion?.nativeElement.showModal();
   }
 
   cerrarRecuperacion(): void {
-    this.recuperacion?.nativeElement.close();
     if (this.recuperando()) return;
+    this.recuperacion?.nativeElement.close();
   }
 
   restaurarFoco(): void {
-    this.focoPrevio?.focus();
     this.formularioRecuperacion.reset();
     this.recuperacionEnviada.set(false);
     this.avisoRecuperacion.set(null);
     this.contrasenaRecuperacionVisible.set(false);
+    this.focoPrevio?.focus();
   }
-}
 
   cancelarCierreRecuperacion(evento: Event): void {
     if (this.recuperando()) evento.preventDefault();
@@ -250,3 +250,4 @@ export class AccesoPage implements OnInit, OnDestroy {
     if (error.estado === 400 && error.codigo === 'codigo_no_valido') return 'El código no es válido o venció. Solicite uno nuevo al Administrador.';
     return 'No se pudo restablecer el acceso. Revise los datos o solicite un nuevo código al Administrador.';
   }
+}

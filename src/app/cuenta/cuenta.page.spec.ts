@@ -1,0 +1,145 @@
+import { TestBed } from '@angular/core/testing';
+import { provideRouter, Router } from '@angular/router';
+import { vi } from 'vitest';
+import { CuentaPage } from './cuenta.page';
+import { AccesoPage } from '../acceso/acceso.page';
+import { SesionService } from '../acceso/sesion.service';
+import { routes } from '../app.routes';
+
+describe('CuentaPage', () => {
+  const perfil = { id_usuario: '1', rol: 'Usuario' as const, nombre_completo: 'Ana', telefono: '0999999999', correo: 'ana@test.local' };
+  beforeEach(() => TestBed.configureTestingModule({ providers: [provideRouter(routes)] }));
+  afterEach(() => vi.restoreAllMocks());
+
+  it('registra /cuenta con el guard de Usuario', () => {
+    const cuenta = routes.find((ruta) => ruta.path === 'cuenta');
+    const tienda = routes.find((ruta) => ruta.path === 'tienda');
+    expect(cuenta?.canActivate).toEqual(tienda?.canActivate);
+  });
+
+  it('al abrir carga nombre, teléfono y correo reales, sin permitir editar el correo', async () => {
+    vi.spyOn(TestBed.inject(SesionService), 'consultarCuenta').mockResolvedValue(perfil);
+    const fixture = TestBed.createComponent(CuentaPage);
+    fixture.detectChanges();
+    await fixture.componentInstance.cargar();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.perfil()).toEqual(perfil);
+    expect(fixture.componentInstance.formularioPerfil.value).toEqual({ nombre_completo: 'Ana', telefono: '0999999999' });
+    const html = fixture.nativeElement as HTMLElement;
+    expect(html.textContent).toContain(perfil.correo);
+    expect((html.querySelector('#cuenta-nombre') as HTMLInputElement).value).toBe('Ana');
+    expect((html.querySelector('#cuenta-telefono') as HTMLInputElement).value).toBe('0999999999');
+    expect(html.querySelector('input[type="email"]')).toBeNull();
+    expect(html.querySelector('input[formControlName="correo"]')).toBeNull();
+    expect(html.textContent).toContain('Cerrar sesión');
+  });
+
+  it('representa un teléfono nulo como no registrado, sin inventar un número', async () => {
+    vi.spyOn(TestBed.inject(SesionService), 'consultarCuenta').mockResolvedValue({ ...perfil, telefono: null });
+    const fixture = TestBed.createComponent(CuentaPage);
+    fixture.detectChanges();
+    await fixture.componentInstance.cargar();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.formularioPerfil.controls.telefono.value).toBe('');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('No hay teléfono registrado.');
+  });
+
+  it('valida nombre y teléfono y envía solo el dato cambiado, sin correo', async () => {
+    const actualizar = vi.spyOn(TestBed.inject(SesionService), 'actualizarCuenta').mockResolvedValue({ id_usuario: '1', rol: 'Usuario', nombre_completo: 'Ana Pérez', telefono: '0999999999' });
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.cargando.set(false);
+    pagina.perfil.set(perfil);
+    pagina.formularioPerfil.setValue({ nombre_completo: 'Ana', telefono: '0999999999' });
+    pagina.formularioPerfil.controls.nombre_completo.setValue(' '.repeat(3));
+    await pagina.guardarPerfil();
+    expect(pagina.errorPerfil('nombre_completo')).not.toBeNull();
+    expect(actualizar).not.toHaveBeenCalled();
+    pagina.formularioPerfil.controls.nombre_completo.setValue(' Ana Pérez ');
+    await pagina.guardarPerfil();
+    expect(actualizar).toHaveBeenCalledWith({ nombre_completo: 'Ana Pérez' });
+    expect(pagina.avisoPerfil()).toBe('Datos de la cuenta actualizados.');
+    expect(pagina.perfil()?.correo).toBe(perfil.correo);
+  });
+
+  it('valida contraseña nueva distinta y confirmada sin enviar una solicitud inválida', async () => {
+    const fetchEspia = vi.spyOn(globalThis, 'fetch');
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.cargando.set(false);
+    pagina.perfil.set(perfil);
+    pagina.formularioContrasena.setValue({ contrasena_actual: 'actual-larga', contrasena_nueva: 'actual-larga', confirmacion: 'actual-larga' });
+    await pagina.cambiarContrasena();
+    expect(pagina.errorContrasena('contrasena_nueva')).toContain('distinta');
+    pagina.formularioContrasena.controls.contrasena_nueva.setValue('otra-clave-segura');
+    await pagina.cambiarContrasena();
+    expect(pagina.errorContrasena('confirmacion')).toBe('Las contraseñas no coinciden.');
+    pagina.formularioContrasena.controls.contrasena_nueva.setValue('x'.repeat(129));
+    await pagina.cambiarContrasena();
+    expect(pagina.errorContrasena('contrasena_nueva')).toContain('8 y 128');
+    expect(fetchEspia).not.toHaveBeenCalled();
+  });
+
+  it('tras PUT confirmado cierra localmente y navega a acceso con aviso de uso único', async () => {
+    const fetchEspia = vi.spyOn(globalThis, 'fetch');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ token: 'token-prueba' }), { status: 200 }));
+    const sesion = TestBed.inject(SesionService);
+    await sesion.iniciar('ejemplo@test.local', 'clave-anterior');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ actualizada: true }), { status: 200 }));
+    fetchEspia.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    const navegar = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.cargando.set(false);
+    pagina.perfil.set(perfil);
+    pagina.formularioContrasena.setValue({ contrasena_actual: 'clave-anterior', contrasena_nueva: 'clave-nueva-segura', confirmacion: 'clave-nueva-segura' });
+    await pagina.cambiarContrasena();
+    expect(JSON.parse(fetchEspia.mock.calls[1][1]?.body as string)).toEqual({ contrasena_actual: 'clave-anterior', contrasena_nueva: 'clave-nueva-segura' });
+    expect(sesion.tieneSesion).toBe(false);
+    expect(navegar).toHaveBeenCalledWith('/acceso');
+    expect(sesion.tomarAvisoCambioContrasena()).toBe(true);
+    expect(sesion.tomarAvisoCambioContrasena()).toBe(false);
+    expect(pagina.formularioContrasena.controls.contrasena_nueva.value).toBe('');
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it('presenta el aviso al entrar en acceso después del cambio', () => {
+    const sesion = TestBed.inject(SesionService);
+    sesion.avisarCambioContrasena();
+    const fixture = TestBed.createComponent(AccesoPage);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.aviso()).toBe('Su contraseña fue actualizada. Inicie sesión con la nueva.');
+    expect(sesion.tomarAvisoCambioContrasena()).toBe(false);
+  });
+
+  it.each([
+    [403, 'reautenticacion_invalida', 'La contraseña actual no es válida.'],
+    [409, 'conflicto', 'La cuenta cambió durante la operación. Compruebe su estado antes de repetirla.'],
+    [429, 'demasiados_intentos', 'Demasiados intentos. Espere unos minutos antes de volver a intentarlo.'],
+    [503, 'no_disponible', 'El servicio no está disponible.'],
+  ])('traduce el error %i %s y descarta los secretos', async (estado, codigo, mensaje) => {
+    const fetchEspia = vi.spyOn(globalThis, 'fetch');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ token: 'token-prueba' }), { status: 200 }));
+    await TestBed.inject(SesionService).iniciar('ejemplo@test.local', 'clave-anterior');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ error: codigo }), { status: estado }));
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.cargando.set(false);
+    pagina.perfil.set(perfil);
+    pagina.formularioContrasena.setValue({ contrasena_actual: 'clave-anterior', contrasena_nueva: 'clave-nueva-segura', confirmacion: 'clave-nueva-segura' });
+    await pagina.cambiarContrasena();
+    expect(pagina.avisoContrasena()).toBe(mensaje);
+    expect(pagina.formularioContrasena.controls.contrasena_actual.value).toBe('');
+    expect(pagina.formularioContrasena.controls.contrasena_nueva.value).toBe('');
+  });
+
+  it('cierra sesión desde la cuenta y vuelve a acceso', async () => {
+    const fetchEspia = vi.spyOn(globalThis, 'fetch');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ token: 'token-prueba' }), { status: 200 }));
+    const sesion = TestBed.inject(SesionService);
+    await sesion.iniciar('ejemplo@test.local', 'clave');
+    fetchEspia.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const navegar = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    await pagina.cerrarSesion();
+    expect(sesion.tieneSesion).toBe(false);
+    expect(fetchEspia).toHaveBeenLastCalledWith('/api/usuarios/sesion', expect.objectContaining({ method: 'DELETE' }));
+    expect(navegar).toHaveBeenCalledWith('/acceso');
+  });
+});

@@ -1,0 +1,63 @@
+<ion-content [fullscreen]="true">
+  <main class="cuenta">
+    <header class="cabecera">
+      <img src="assets/imagenes/logo-licoreria-junin-currinchero.png" alt="Licorería Junín Currinchero" />
+      <a routerLink="/tienda">Volver a tienda</a>
+    </header>
+    <h1>Mi cuenta</h1>
+    @if (cargando()) {
+      <p role="status">Cargando datos de la cuenta…</p>
+    } @else if (!perfil()) {
+      <p role="alert">{{ avisoCarga() ?? 'No se pudieron consultar los datos de la cuenta.' }}</p>
+      <button type="button" (click)="cargar()">Reintentar</button>
+    } @else {
+      <section class="panel" aria-labelledby="titulo-perfil">
+        <h2 id="titulo-perfil">Datos personales</h2>
+        <div class="campo">
+          <strong>Correo electrónico</strong>
+          <p class="dato-correo">{{ perfil()?.correo }}</p>
+          <p class="ayuda">El correo no se puede cambiar desde esta pantalla.</p>
+        </div>
+        <form [formGroup]="formularioPerfil" (ngSubmit)="guardarPerfil()" novalidate>
+          <div class="campo">
+            <label for="cuenta-nombre">Nombre completo</label>
+            <input id="cuenta-nombre" type="text" formControlName="nombre_completo" maxlength="150" autocomplete="name" [attr.aria-invalid]="!!errorPerfil('nombre_completo')" [attr.aria-describedby]="errorPerfil('nombre_completo') ? 'error-cuenta-nombre' : null" />
+            @if (errorPerfil('nombre_completo'); as mensaje) { <p id="error-cuenta-nombre" class="error" role="alert">{{ mensaje }}</p> }
+          </div>
+          <div class="campo">
+            <label for="cuenta-telefono">Teléfono</label>
+            <input id="cuenta-telefono" type="tel" formControlName="telefono" maxlength="20" autocomplete="tel" inputmode="tel" [attr.aria-invalid]="!!errorPerfil('telefono')" [attr.aria-describedby]="errorPerfil('telefono') ? 'error-cuenta-telefono' : perfil()?.telefono === null ? 'cuenta-telefono-ausente' : null" />
+            @if (perfil()?.telefono === null) { <p id="cuenta-telefono-ausente" class="ayuda">No hay teléfono registrado.</p> }
+            @if (errorPerfil('telefono'); as mensaje) { <p id="error-cuenta-telefono" class="error" role="alert">{{ mensaje }}</p> }
+          </div>
+          <button type="submit" [disabled]="procesando()">{{ procesando() ? 'Procesando…' : 'Guardar cambios' }}</button>
+        </form>
+        @if (avisoPerfil()) { <p role="status">{{ avisoPerfil() }}</p> }
+      </section>
+      <section class="panel" aria-labelledby="titulo-contrasena">
+        <h2 id="titulo-contrasena">Cambiar contraseña</h2>
+        <form [formGroup]="formularioContrasena" (ngSubmit)="cambiarContrasena()" novalidate>
+          <div class="campo">
+            <label for="contrasena-actual">Contraseña actual</label>
+            <input id="contrasena-actual" type="password" formControlName="contrasena_actual" autocomplete="current-password" [attr.aria-invalid]="!!errorContrasena('contrasena_actual')" [attr.aria-describedby]="errorContrasena('contrasena_actual') ? 'error-contrasena-actual' : null" />
+            @if (errorContrasena('contrasena_actual'); as mensaje) { <p id="error-contrasena-actual" class="error" role="alert">{{ mensaje }}</p> }
+          </div>
+          <div class="campo">
+            <label for="contrasena-nueva">Nueva contraseña</label>
+            <input id="contrasena-nueva" type="password" formControlName="contrasena_nueva" autocomplete="new-password" minlength="8" maxlength="128" [attr.aria-invalid]="!!errorContrasena('contrasena_nueva')" [attr.aria-describedby]="errorContrasena('contrasena_nueva') ? 'error-contrasena-nueva' : 'ayuda-contrasena-nueva'" />
+            <p id="ayuda-contrasena-nueva" class="ayuda">Entre 8 y 128 caracteres y distinta de la actual.</p>
+            @if (errorContrasena('contrasena_nueva'); as mensaje) { <p id="error-contrasena-nueva" class="error" role="alert">{{ mensaje }}</p> }
+          </div>
+          <div class="campo">
+            <label for="contrasena-confirmacion">Confirmar nueva contraseña</label>
+            <input id="contrasena-confirmacion" type="password" formControlName="confirmacion" autocomplete="new-password" [attr.aria-invalid]="!!errorContrasena('confirmacion')" [attr.aria-describedby]="errorContrasena('confirmacion') ? 'error-contrasena-confirmacion' : null" />
+            @if (errorContrasena('confirmacion'); as mensaje) { <p id="error-contrasena-confirmacion" class="error" role="alert">{{ mensaje }}</p> }
+          </div>
+          <button type="submit" [disabled]="procesando()">{{ procesando() ? 'Procesando…' : 'Actualizar contraseña' }}</button>
+        </form>
+        @if (avisoContrasena()) { <p role="status">{{ avisoContrasena() }}</p> }
+      </section>
+    }
+    <button type="button" class="enlace" [disabled]="procesando()" (click)="cerrarSesion()">Cerrar sesión</button>
+  </main>
+</ion-content>

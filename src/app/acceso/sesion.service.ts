@@ -11,12 +11,23 @@ export class AccesoError extends Error {
 /** Dos inicios pueden recibir el mismo JWT; la generación distingue sus solicitudes. */
 export interface CredencialSesion { readonly token: string; readonly generacion: number; }
 
+export interface PerfilCuenta {
+  readonly rol: 'Usuario';
+  readonly id_usuario: string | number;
+  readonly nombre_completo: string;
+  readonly telefono: string | null;
+  readonly correo: string;
+}
+
+export type PerfilActualizado = Omit<PerfilCuenta, 'correo'>;
+
 @Injectable({ providedIn: 'root' })
 export class SesionService {
   private token: string | null = null;
   private generacion = 0;
   private readonly compra = inject(EstadoCompra);
   private titularVerificado: string | null = null;
+  private avisoCambioContrasena = false;
 
   get tieneSesion(): boolean {
     return this.token !== null;
@@ -91,6 +102,72 @@ export class SesionService {
     });
   }
 
+  async restablecer(datos: { correo: string; codigo: string; contrasena_nueva: string }): Promise<void> {
+    const respuesta = await this.solicitud('restablecimiento', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos),
+    });
+    const cuerpo = await respuesta.json().catch(() => null) as { restablecido?: unknown } | null;
+    if (cuerpo?.restablecido !== true) throw new AccesoError(503, 'respuesta_invalida');
+  }
+
+  private async datosDeCuenta<T>(ruta: string, opciones: RequestInit = {}): Promise<T> {
+    const credencial = this.capturarCredencial();
+    if (!credencial) throw new AccesoError(401, 'sesion_no_valida');
+    try {
+      const respuesta = await this.solicitud(ruta, {
+        ...opciones,
+        headers: { ...opciones.headers as Record<string, string> | undefined, Authorization: `Bearer ${credencial.token}` },
+      });
+      const cuerpo = await respuesta.json().catch(() => null) as T | null;
+      if (!this.credencialVigente(credencial)) throw new AccesoError(401, 'sesion_reemplazada');
+      if (!cuerpo || typeof cuerpo !== 'object') throw new AccesoError(503, 'respuesta_invalida');
+      return cuerpo;
+    } catch (error) {
+      if (error instanceof AccesoError && error.estado === 401) {
+        if (!this.credencialVigente(credencial)) throw new AccesoError(401, 'sesion_reemplazada');
+        if (error.codigo !== 'sesion_reemplazada') this.invalidarSiVigente(credencial);
+      }
+      throw error;
+    }
+  }
+
+  async consultarCuenta(): Promise<PerfilCuenta> {
+    const perfil = await this.datosDeCuenta<PerfilCuenta>('perfil');
+    if (perfil.rol !== 'Usuario' || typeof perfil.nombre_completo !== 'string' ||
+        typeof perfil.correo !== 'string' ||
+        (typeof perfil.id_usuario !== 'string' && !Number.isSafeInteger(perfil.id_usuario)) ||
+        (perfil.telefono !== null && typeof perfil.telefono !== 'string')) throw new AccesoError(503, 'respuesta_invalida');
+    return perfil;
+  }
+
+  async actualizarCuenta(datos: { nombre_completo?: string; telefono?: string }): Promise<PerfilActualizado> {
+    const perfil = await this.datosDeCuenta<PerfilActualizado>('perfil', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos),
+    });
+    if (perfil.rol !== 'Usuario' || typeof perfil.nombre_completo !== 'string' ||
+        (typeof perfil.id_usuario !== 'string' && !Number.isSafeInteger(perfil.id_usuario)) ||
+        (perfil.telefono !== null && typeof perfil.telefono !== 'string')) throw new AccesoError(503, 'respuesta_invalida');
+    return perfil;
+  }
+
+  async cambiarContrasena(datos: { contrasena_actual: string; contrasena_nueva: string }): Promise<void> {
+    const cuerpo = await this.datosDeCuenta<{ actualizada?: unknown }>('contrasena', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos),
+    });
+    if (cuerpo.actualizada !== true) throw new AccesoError(503, 'respuesta_invalida');
+    await this.cerrar();
+  }
+
+  avisarCambioContrasena(): void {
+    this.avisoCambioContrasena = true;
+  }
+
+  tomarAvisoCambioContrasena(): boolean {
+    const pendiente = this.avisoCambioContrasena;
+    this.avisoCambioContrasena = false;
+    return pendiente;
+  }
+
   async iniciar(correo: string, contrasena: string): Promise<void> {
     const respuesta = await this.solicitud('sesion', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ correo, contrasena }),
@@ -102,13 +179,6 @@ export class SesionService {
     this.generacion++;
   }
 
-  async restablecer(datos: { correo: string; codigo: string; contrasena_nueva: string }): Promise<void> {
-    const respuesta = await this.solicitud('restablecimiento', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos),
-    });
-    const cuerpo = await respuesta.json().catch(() => null) as { restablecido?: unknown } | null;
-    if (cuerpo?.restablecido !== true) throw new AccesoError(503, 'respuesta_invalida');
-  }
   async perfilUsuario(): Promise<boolean> {
     const credencial = this.capturarCredencial();
     if (!credencial) return false;

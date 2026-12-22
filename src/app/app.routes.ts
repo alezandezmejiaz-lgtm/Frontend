@@ -19,6 +19,11 @@ export const routes: Routes = [
     loadComponent: () => import('./demo/tienda.page').then((m) => m.TiendaPage),
   },
   {
+    path: 'cuenta',
+    canActivate: [tiendaGuard],
+    loadComponent: () => import('./cuenta/cuenta.page').then((m) => m.CuentaPage),
+  },
+  {
     // Acceso informativo, sin catálogo ni operaciones protegidas hasta aprobar sesión y contrato Backend.
     path: 'catalogo',
     loadComponent: () => import('./catalogo/catalogo.page').then((m) => m.CatalogoPage),

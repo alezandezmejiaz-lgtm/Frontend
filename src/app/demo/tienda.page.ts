@@ -223,6 +223,11 @@ export class TiendaPage implements OnInit, OnDestroy {
     void this.cargar();
   }
 
+  verCuenta(): void {
+    if (this.procesando() || this.confirmarCierre()) return;
+    void this.router.navigateByUrl('/cuenta');
+  }
+
   /** Pulsar de nuevo el orden activo vuelve al orden original. */
   ordenar(sentido: 'precio-asc' | 'precio-desc'): void {
     this.orden.set(this.orden() === sentido ? 'original' : sentido);
