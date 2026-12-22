@@ -125,6 +125,78 @@ describe('AccesoPage (identidad)', () => {
     expect(pagina.aviso()).toBeNull();
   });
 
+  it('ofrece recuperación asistida dentro de la vista de acceso', () => {
+    const fixture = TestBed.createComponent(AccesoPage);
+    fixture.detectChanges();
+    const texto = (fixture.nativeElement as HTMLElement).textContent;
+    expect(texto).toContain('¿Olvidó su contraseña?');
+    expect(texto).toContain('verificar presencialmente su identidad');
+    expect(texto).toContain('15 minutos');
+    expect((fixture.nativeElement as HTMLElement).querySelector('#recuperacion-codigo')).not.toBeNull();
+  });
+
+  it('rechaza la recuperación incompleta o con contraseña fuera de la política sin llamar al Backend', async () => {
+    const fetchEspia = vi.spyOn(globalThis, 'fetch');
+    const pagina = TestBed.createComponent(AccesoPage).componentInstance;
+    await pagina.enviarRecuperacion();
+    expect(pagina.errorRecuperacion('codigo')).toBe('El código no es válido o venció. Solicite uno nuevo al Administrador.');
+    pagina.formularioRecuperacion.patchValue({ correo: 'cuenta@test.local', codigo: 'r1.codigo', contrasena_nueva: '1234567' });
+    await pagina.enviarRecuperacion();
+    expect(pagina.errorRecuperacion('contrasena_nueva')).toBe('La contraseña debe tener entre 8 y 128 caracteres.');
+    pagina.formularioRecuperacion.controls.contrasena_nueva.setValue('x'.repeat(129));
+    await pagina.enviarRecuperacion();
+    expect(pagina.errorRecuperacion('contrasena_nueva')).toBe('La contraseña debe tener entre 8 y 128 caracteres.');
+    expect(fetchEspia).not.toHaveBeenCalled();
+  });
+
+  it('canjea el código por contrato y vuelve al inicio con todos los campos limpios', async () => {
+    const fetchEspia = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ restablecido: true }), { status: 200 }));
+    const fixture = TestBed.createComponent(AccesoPage);
+    const pagina = fixture.componentInstance;
+    pagina.cambiarModo('registro');
+    pagina.formularioRecuperacion.patchValue({ correo: 'cuenta@test.local', codigo: '  r1.codigo  ', contrasena_nueva: 'nueva-clave-segura' });
+    await pagina.enviarRecuperacion();
+    expect(fetchEspia).toHaveBeenCalledWith('/api/usuarios/restablecimiento', expect.objectContaining({ method: 'POST' }));
+    expect(JSON.parse(fetchEspia.mock.calls[0][1]?.body as string)).toEqual({ correo: 'cuenta@test.local', codigo: 'r1.codigo', contrasena_nueva: 'nueva-clave-segura' });
+    expect(pagina.modo()).toBe('inicio');
+    expect(pagina.aviso()).toBe('Su contraseña fue actualizada. Inicie sesión.');
+    expect(pagina.formularioRecuperacion.controls.codigo.value).toBe('');
+    expect(pagina.formularioRecuperacion.controls.contrasena_nueva.value).toBe('');
+    expect(pagina.formularioRecuperacion.controls.correo.value).toBe('');
+    expect(pagina.formulario.controls.correo.value).toBe('');
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it.each([
+    [400, 'codigo_no_valido', 'El código no es válido o venció. Solicite uno nuevo al Administrador.'],
+    [400, 'contrasena_debil', 'La contraseña debe tener entre 8 y 128 caracteres.'],
+    [400, 'entrada_invalida', 'No se pudo restablecer el acceso. Revise los datos o solicite un nuevo código al Administrador.'],
+    [429, 'demasiados_intentos', 'Demasiados intentos. Espere unos minutos antes de volver a intentarlo.'],
+    [503, 'no_disponible', 'El servicio no está disponible.'],
+  ])('recovery %i %s da un aviso sin revelar cuentas ni conservar secretos', async (estado, codigo, mensaje) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ error: codigo }), { status: estado }));
+    const pagina = TestBed.createComponent(AccesoPage).componentInstance;
+    pagina.formularioRecuperacion.patchValue({ correo: 'cuenta@test.local', codigo: 'r1.codigo', contrasena_nueva: 'nueva-clave-segura' });
+    await pagina.enviarRecuperacion();
+    expect(pagina.avisoRecuperacion()).toBe(mensaje);
+    expect(pagina.avisoRecuperacion()).not.toContain('cuenta@test.local');
+    expect(pagina.formularioRecuperacion.controls.codigo.value).toBe('');
+    expect(pagina.formularioRecuperacion.controls.contrasena_nueva.value).toBe('');
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it('servicio: no autentica ni guarda credenciales al restablecer y rechaza respuestas sin confirmación', async () => {
+    const sesion = TestBed.inject(SesionService);
+    const fetchEspia = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ restablecido: true }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ restablecido: false }), { status: 200 }));
+    const datos = { correo: 'cuenta@test.local', codigo: 'r1.codigo', contrasena_nueva: 'nueva-clave-segura' };
+    await sesion.restablecer(datos);
+    expect(fetchEspia.mock.calls[0][1]).toEqual(expect.objectContaining({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos) }));
+    expect(sesion.tieneSesion).toBe(false);
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+    await expect(sesion.restablecer(datos)).rejects.toMatchObject({ estado: 503, codigo: 'respuesta_invalida' });
+  });
+
   it('guard: redirige sin sesión y consulta el perfil Usuario con Bearer', async () => {
     const router = TestBed.inject(Router);
     const sesion = TestBed.inject(SesionService);

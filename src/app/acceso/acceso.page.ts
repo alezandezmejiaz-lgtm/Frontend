@@ -7,6 +7,9 @@ import { AccesoError, SesionService } from './sesion.service';
 
 type Modo = 'inicio' | 'registro';
 type Campo = 'nombre' | 'nacimiento' | 'correo' | 'telefono' | 'contrasena' | 'terminos';
+type CampoRecuperacion = 'correo' | 'codigo' | 'contrasena_nueva';
+
+const validadoresContrasena = [Validators.required, Validators.minLength(8), Validators.maxLength(128)];
 
 let revelacionMostrada = false;
 
@@ -45,14 +48,24 @@ export class AccesoPage implements OnInit, OnDestroy {
   readonly aviso = signal<string | null>(null);
   readonly visible = signal(false);
   readonly enviado = signal(false);
+  readonly recuperando = signal(false);
+  readonly recuperacionEnviada = signal(false);
+  readonly avisoRecuperacion = signal<string | null>(null);
+  readonly contrasenaRecuperacionVisible = signal(false);
 
   readonly formulario = new FormGroup({
     nombre: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.maxLength(150)] }),
     nacimiento: new FormControl('', { nonNullable: true, validators: [Validators.required, mayorDeEdad] }),
     correo: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.email, Validators.maxLength(150)] }),
     telefono: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.maxLength(20)] }),
-    contrasena: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.minLength(8)] }),
+    contrasena: new FormControl('', { nonNullable: true, validators: validadoresContrasena }),
     terminos: new FormControl(false, { nonNullable: true, validators: [Validators.requiredTrue] }),
+  });
+
+  readonly formularioRecuperacion = new FormGroup({
+    correo: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.email, Validators.maxLength(150)] }),
+    codigo: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.maxLength(512)] }),
+    contrasena_nueva: new FormControl('', { nonNullable: true, validators: validadoresContrasena }),
   });
 
   ngOnInit(): void {
@@ -67,6 +80,7 @@ export class AccesoPage implements OnInit, OnDestroy {
     clearTimeout(this.temporizador);
     this.formulario.reset();
   }
+    this.formularioRecuperacion.reset();
 
   cambiarModo(modo: Modo): void {
     if (this.procesando()) return;
@@ -86,7 +100,7 @@ export class AccesoPage implements OnInit, OnDestroy {
     if (control.hasError('fecha')) return 'Introduce una fecha válida.';
     if (control.hasError('email')) return 'Revisa el formato del correo.';
     if (control.hasError('minlength')) return 'La contraseña debe tener al menos 8 caracteres.';
-    if (control.hasError('maxlength')) return `Máximo ${campo === 'telefono' ? 20 : 150} caracteres.`;
+    if (control.hasError('maxlength')) return `Máximo ${campo === 'telefono' ? 20 : campo === 'contrasena' ? 128 : 150} caracteres.`;
     return null;
   }
 
@@ -156,14 +170,83 @@ export class AccesoPage implements OnInit, OnDestroy {
 
   abrirRecuperacion(evento: Event): void {
     this.focoPrevio = evento.currentTarget as HTMLElement;
+    if (this.procesando() || this.recuperando()) return;
     this.recuperacion?.nativeElement.showModal();
+    this.avisoRecuperacion.set(null);
   }
 
   cerrarRecuperacion(): void {
     this.recuperacion?.nativeElement.close();
+    if (this.recuperando()) return;
   }
 
   restaurarFoco(): void {
     this.focoPrevio?.focus();
+    this.formularioRecuperacion.reset();
+    this.recuperacionEnviada.set(false);
+    this.avisoRecuperacion.set(null);
+    this.contrasenaRecuperacionVisible.set(false);
   }
 }
+
+  cancelarCierreRecuperacion(evento: Event): void {
+    if (this.recuperando()) evento.preventDefault();
+  }
+
+  errorRecuperacion(campo: CampoRecuperacion): string | null {
+    const control = this.formularioRecuperacion.controls[campo];
+    if (!(control.touched || this.recuperacionEnviada()) || !control.invalid) return null;
+    if (campo === 'codigo') return 'El código no es válido o venció. Solicite uno nuevo al Administrador.';
+    if (control.hasError('required')) return 'Este campo es obligatorio.';
+    if (control.hasError('email')) return 'Revisa el formato del correo.';
+    if (campo === 'contrasena_nueva') return 'La contraseña debe tener entre 8 y 128 caracteres.';
+    return 'Revisa los datos e inténtalo de nuevo.';
+  }
+
+  async enviarRecuperacion(): Promise<void> {
+    if (this.recuperando() || this.procesando()) return;
+    this.avisoRecuperacion.set(null);
+    this.recuperacionEnviada.set(true);
+    const campos: CampoRecuperacion[] = ['correo', 'codigo', 'contrasena_nueva'];
+    for (const campo of campos) this.formularioRecuperacion.controls[campo].markAsTouched();
+    if (campos.some((campo) => this.formularioRecuperacion.controls[campo].invalid)) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.avisoRecuperacion.set('No se puede conectar. Compruebe la conexión y vuelva a intentarlo.');
+      this.limpiarSecretosRecuperacion();
+      return;
+    }
+    this.recuperando.set(true);
+    const { correo, codigo, contrasena_nueva } = this.formularioRecuperacion.getRawValue();
+    try {
+      await this.sesion.restablecer({ correo: correo.trim(), codigo: codigo.trim(), contrasena_nueva });
+      this.formulario.reset();
+      this.modo.set('inicio');
+      this.enviado.set(false);
+      this.visible.set(false);
+      this.aviso.set('Su contraseña fue actualizada. Inicie sesión.');
+      this.formularioRecuperacion.reset();
+      this.recuperacionEnviada.set(false);
+      this.recuperacion?.nativeElement.close();
+    } catch (error) {
+      this.avisoRecuperacion.set(this.mensajeErrorRecuperacion(error));
+    } finally {
+      this.recuperando.set(false);
+      this.limpiarSecretosRecuperacion();
+    }
+  }
+
+  private limpiarSecretosRecuperacion(): void {
+    this.formularioRecuperacion.controls.codigo.reset();
+    this.formularioRecuperacion.controls.contrasena_nueva.reset();
+    this.contrasenaRecuperacionVisible.set(false);
+  }
+
+  private mensajeErrorRecuperacion(error: unknown): string {
+    if (!(error instanceof AccesoError)) return 'El servicio no está disponible.';
+    if (error.estado === 0) return 'No se puede conectar. Compruebe la conexión y vuelva a intentarlo.';
+    if (error.estado === 429) return 'Demasiados intentos. Espere unos minutos antes de volver a intentarlo.';
+    if (error.estado === 503) return 'El servicio no está disponible.';
+    if (error.estado === 400 && error.codigo === 'contrasena_debil') return 'La contraseña debe tener entre 8 y 128 caracteres.';
+    if (error.estado === 400 && error.codigo === 'codigo_no_valido') return 'El código no es válido o venció. Solicite uno nuevo al Administrador.';
+    return 'No se pudo restablecer el acceso. Revise los datos o solicite un nuevo código al Administrador.';
+  }

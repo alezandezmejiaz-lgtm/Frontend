@@ -102,6 +102,13 @@ export class SesionService {
     this.generacion++;
   }
 
+  async restablecer(datos: { correo: string; codigo: string; contrasena_nueva: string }): Promise<void> {
+    const respuesta = await this.solicitud('restablecimiento', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos),
+    });
+    const cuerpo = await respuesta.json().catch(() => null) as { restablecido?: unknown } | null;
+    if (cuerpo?.restablecido !== true) throw new AccesoError(503, 'respuesta_invalida');
+  }
   async perfilUsuario(): Promise<boolean> {
     const credencial = this.capturarCredencial();
     if (!credencial) return false;
