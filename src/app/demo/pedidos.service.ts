@@ -15,7 +15,8 @@ export interface Cotizacion {
   vigente_hasta: string;
   hora_servidor: string;
   vigencia_segundos: number;
-  modalidad_entrega: 'retiro';
+  modalidad_entrega: 'retiro' | 'domicilio';
+  id_direccion?: string;
   detalles: LineaCotizacion[];
   subtotal: string;
   costo_entrega: string;
@@ -113,28 +114,35 @@ export class PedidosService {
     return { respuesta, datos };
   }
 
-  async cotizar(detalles: { id_producto: string; cantidad: number }[], anterior?: string): Promise<ResultadoCotizacion> {
+  async cotizar(detalles: { id_producto: string; cantidad: number }[], anterior?: string,
+    entrega?: { modalidad_entrega: 'domicilio'; id_direccion: string }): Promise<ResultadoCotizacion> {
+    if (entrega && !/^[1-9]\d{0,18}$/.test(entrega.id_direccion)) throw new PedidoError(400, 'entrada_invalida');
     const { datos } = await this.solicitar('cotizaciones', {
-      method: 'POST', body: JSON.stringify({ modalidad_entrega: 'retiro', detalles, ...(anterior ? { cotizacion_anterior: anterior } : {}) }),
+      method: 'POST', body: JSON.stringify({ modalidad_entrega: entrega?.modalidad_entrega ?? 'retiro', detalles,
+        ...(entrega ? { id_direccion: entrega.id_direccion } : {}), ...(anterior ? { cotizacion_anterior: anterior } : {}) }),
     });
     if (objeto(datos) && pedidoValido(datos.pedido_existente)) return { pedido_existente: datos.pedido_existente };
     if (objeto(datos) && objeto(datos.cotizacion)) {
       const c = datos.cotizacion;
-      if (typeof c.token === 'string' && typeof c.id_cotizacion === 'string' && c.modalidad_entrega === 'retiro' &&
+      if (typeof c.token === 'string' && typeof c.id_cotizacion === 'string' && c.modalidad_entrega === (entrega?.modalidad_entrega ?? 'retiro') &&
           importe(c.total_cotizado) && importe(c.subtotal) && importe(c.costo_entrega) &&
           typeof c.hora_servidor === 'string' && typeof c.vigente_hasta === 'string' &&
           Number.isFinite(Date.parse(c.hora_servidor)) && Number.isFinite(Date.parse(c.vigente_hasta)) &&
           Array.isArray(c.detalles) && c.detalles.length > 0 && Array.isArray(c.avisos)) {
-        return { cotizacion: c as unknown as Cotizacion };
+        return { cotizacion: { ...c as unknown as Cotizacion, ...(entrega ? { id_direccion: entrega.id_direccion } : {}) } };
       }
     }
     throw new PedidoError(503, 'respuesta_invalida');
   }
 
   async registrar(cotizacion: Cotizacion, observaciones: string): Promise<ResultadoPedido> {
+    if (cotizacion.modalidad_entrega === 'domicilio' && (!cotizacion.id_direccion || !/^[1-9]\d{0,18}$/.test(cotizacion.id_direccion))) {
+      throw new PedidoError(400, 'entrada_invalida');
+    }
     const { respuesta, datos } = await this.solicitar('pedidos', {
       method: 'POST', body: JSON.stringify({ cotizacion: cotizacion.token, total_cotizado: cotizacion.total_cotizado,
-        metodo_pago: 'efectivo', ...(observaciones.trim() ? { observaciones: observaciones.trim() } : {}) }),
+        metodo_pago: 'efectivo', ...(cotizacion.modalidad_entrega === 'domicilio' ? { id_direccion: cotizacion.id_direccion } : {}),
+        ...(observaciones.trim() ? { observaciones: observaciones.trim() } : {}) }),
     });
     if (!objeto(datos) || !pedidoValido(datos.pedido) || typeof datos.idempotente !== 'boolean' ||
         (respuesta.status !== 201 && respuesta.status !== 200) || datos.idempotente !== (respuesta.status === 200)) {

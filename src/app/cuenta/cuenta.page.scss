@@ -17,4 +17,9 @@ button:disabled{opacity:.7;cursor:not-allowed}
 button:focus-visible,input:focus-visible,a:focus-visible{outline:var(--cc-focus);outline-offset:3px}
 .error{color:var(--cc-error)}
 .ayuda{color:var(--cc-text-secondary);font-size:.875rem}
+.lista-direcciones{list-style:none;padding:0;margin:var(--cc-space-4) 0}
+.lista-direcciones li{padding:var(--cc-space-4) 0;border-bottom:1px solid var(--cc-border);overflow-wrap:anywhere}
+.acciones-direccion{display:flex;gap:var(--cc-space-2);flex-wrap:wrap;margin:var(--cc-space-3) 0}
+.principal{display:flex;align-items:center;gap:var(--cc-space-2);margin:var(--cc-space-4) 0}
+.principal input{width:auto;min-height:auto}
 @media(max-width:600px){.panel{padding:var(--cc-space-4)}}

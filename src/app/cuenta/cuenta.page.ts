@@ -3,6 +3,7 @@ import { FormControl, FormGroup, ReactiveFormsModule, Validators, type AbstractC
 import { Router, RouterLink } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 import { AccesoError, SesionService, type PerfilCuenta } from '../acceso/sesion.service';
+import { DireccionError, DireccionesService, type Direccion, type DatosDireccion } from './direcciones.service';
 
 type CampoPerfil = 'nombre_completo' | 'telefono';
 type CampoContrasena = 'contrasena_actual' | 'contrasena_nueva' | 'confirmacion';
@@ -11,6 +12,9 @@ function textoPermitido(control: AbstractControl): ValidationErrors | null {
   const texto = String(control.value ?? '');
   return texto && (!texto.trim() || /[\p{Cc}]/u.test(texto)) ? { texto: true } : null;
 }
+
+const coordenadaValida = (valor: string, maximo: number): boolean =>
+  /^-?\d{1,3}(\.\d{1,8})?$/.test(valor) && Math.abs(Number(valor)) <= maximo;
 
 @Component({
   selector: 'app-cuenta',
@@ -22,6 +26,8 @@ function textoPermitido(control: AbstractControl): ValidationErrors | null {
 export class CuentaPage implements OnInit, OnDestroy {
   private readonly sesion = inject(SesionService);
   private readonly router = inject(Router);
+  private readonly direccionesApi = inject(DireccionesService);
+  private solicitudUbicacion = 0;
   readonly cargando = signal(true);
   readonly procesando = signal(false);
   readonly avisoPerfil = signal<string | null>(null);
@@ -30,6 +36,24 @@ export class CuentaPage implements OnInit, OnDestroy {
   readonly perfil = signal<PerfilCuenta | null>(null);
   readonly perfilEnviado = signal(false);
   readonly contrasenaEnviada = signal(false);
+  readonly direcciones = signal<Direccion[]>([]);
+  readonly cargandoDirecciones = signal(false);
+  readonly guardandoDireccion = signal(false);
+  readonly localizando = signal(false);
+  readonly avisoDirecciones = signal('');
+  readonly avisoUbicacion = signal('');
+  readonly avisoCobertura = signal('');
+  readonly idEnEdicion = signal<string | number | null>(null);
+  readonly idPorEliminar = signal<string | number | null>(null);
+  readonly direccionEnviada = signal(false);
+
+  readonly formularioDireccion = new FormGroup({
+    direccion: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.maxLength(255), textoPermitido] }),
+    referencia: new FormControl('', { nonNullable: true, validators: [Validators.maxLength(255), textoPermitido] }),
+    latitud: new FormControl('', { nonNullable: true }),
+    longitud: new FormControl('', { nonNullable: true }),
+    principal: new FormControl(false, { nonNullable: true }),
+  });
 
   readonly formularioPerfil = new FormGroup({
     nombre_completo: new FormControl('', { nonNullable: true, validators: [Validators.maxLength(150), textoPermitido] }),
@@ -44,11 +68,14 @@ export class CuentaPage implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     void this.cargar();
+    void this.cargarDirecciones();
   }
 
   ngOnDestroy(): void {
+    this.solicitudUbicacion++;
     this.formularioPerfil.reset();
     this.formularioContrasena.reset();
+    this.formularioDireccion.reset();
   }
 
   async cargar(): Promise<void> {
@@ -66,6 +93,180 @@ export class CuentaPage implements OnInit, OnDestroy {
     } finally {
       this.cargando.set(false);
     }
+  }
+
+  async cargarDirecciones(): Promise<void> {
+    if (this.guardandoDireccion() || this.cargandoDirecciones()) return;
+    this.cargandoDirecciones.set(true);
+    this.avisoDirecciones.set('');
+    try {
+      this.direcciones.set(await this.direccionesApi.listar());
+    } catch (error) {
+      this.direcciones.set([]);
+      this.avisoDirecciones.set(this.mensajeDireccion(error));
+      if (error instanceof DireccionError && error.estado === 401) await this.router.navigateByUrl('/acceso');
+    } finally {
+      this.cargandoDirecciones.set(false);
+    }
+  }
+
+  editarDireccion(direccion: Direccion): void {
+    if (this.guardandoDireccion() || this.localizando()) return;
+    this.idEnEdicion.set(direccion.id_direccion);
+    this.formularioDireccion.setValue({
+      direccion: direccion.direccion, referencia: direccion.referencia ?? '', latitud: direccion.latitud ?? '',
+      longitud: direccion.longitud ?? '', principal: direccion.principal,
+    });
+    this.avisoUbicacion.set('');
+    this.avisoCobertura.set('');
+    this.direccionEnviada.set(false);
+  }
+
+  nuevaDireccion(): void {
+    if (this.guardandoDireccion() || this.localizando()) return;
+    this.idEnEdicion.set(null);
+    this.formularioDireccion.reset();
+    this.avisoUbicacion.set('');
+    this.avisoCobertura.set('');
+    this.direccionEnviada.set(false);
+  }
+
+  errorDireccion(campo: 'direccion' | 'referencia' | 'latitud' | 'longitud'): string | null {
+    const control = this.formularioDireccion.controls[campo];
+    if (!this.direccionEnviada() && !control.touched) return null;
+    if ((campo === 'latitud' || campo === 'longitud') &&
+        (Boolean(this.formularioDireccion.controls.latitud.value) !== Boolean(this.formularioDireccion.controls.longitud.value) ||
+         (control.value !== '' && !coordenadaValida(control.value, campo === 'latitud' ? 90 : 180)))) {
+      return 'Indique latitud y longitud juntas, con hasta 8 decimales y dentro de sus límites.';
+    }
+    if (control.invalid) return 'Escriba un texto válido de hasta 255 caracteres.';
+    return null;
+  }
+
+  usarMiUbicacion(): void {
+    if (this.guardandoDireccion() || this.localizando()) return;
+    this.avisoUbicacion.set('');
+    this.avisoCobertura.set('');
+    if (!navigator.geolocation) {
+      this.avisoUbicacion.set('La ubicación no está disponible. Puede escribir las coordenadas manualmente o guardar la dirección sin ubicación.');
+      return;
+    }
+    this.localizando.set(true);
+    const solicitud = ++this.solicitudUbicacion;
+    try {
+      navigator.geolocation.getCurrentPosition(
+        ({ coords }) => {
+          if (solicitud !== this.solicitudUbicacion) return;
+          this.localizando.set(false);
+          if (!Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude)) {
+            this.avisoUbicacion.set('No se obtuvo una ubicación válida. Escriba las coordenadas manualmente.');
+            return;
+          }
+          this.formularioDireccion.patchValue({ latitud: coords.latitude.toFixed(8), longitud: coords.longitude.toFixed(8) });
+          this.avisoUbicacion.set('Ubicación obtenida. Compruebe el punto antes de guardar.');
+        },
+        (error) => {
+          if (solicitud !== this.solicitudUbicacion) return;
+          this.localizando.set(false);
+          this.avisoUbicacion.set(error.code === 1
+            ? 'Permiso de ubicación denegado. Puede escribir las coordenadas manualmente o guardar sin ubicación.'
+            : 'No se pudo obtener la ubicación. Puede escribir las coordenadas manualmente o guardar sin ubicación.');
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+      );
+    } catch {
+      this.localizando.set(false);
+      this.avisoUbicacion.set('No se pudo solicitar la ubicación. Puede escribir las coordenadas manualmente o guardar sin ubicación.');
+    }
+  }
+
+  async guardarDireccion(): Promise<void> {
+    if (this.guardandoDireccion() || this.cargandoDirecciones() || this.localizando()) return;
+    this.direccionEnviada.set(true);
+    this.formularioDireccion.markAllAsTouched();
+    this.avisoDirecciones.set('');
+    this.avisoCobertura.set('');
+    if (this.formularioDireccion.invalid || ['direccion', 'latitud', 'longitud'].some((campo) =>
+      this.errorDireccion(campo as 'direccion' | 'latitud' | 'longitud'))) return;
+    const valores = this.formularioDireccion.getRawValue();
+    const datos: DatosDireccion = {
+      direccion: valores.direccion.trim(), referencia: valores.referencia.trim() || null,
+      latitud: valores.latitud || null, longitud: valores.longitud || null, principal: valores.principal,
+    };
+    this.guardandoDireccion.set(true);
+    try {
+      if (datos.latitud !== null && datos.longitud !== null) {
+        try {
+          const dentro = await this.direccionesApi.cobertura(datos.latitud, datos.longitud);
+          this.avisoCobertura.set(dentro
+            ? 'El punto está dentro de la cobertura informativa de Junín. El Backend verificará de nuevo al pedir domicilio.'
+            : 'El punto está fuera de la cobertura de domicilio de Junín. Puede guardar esta dirección, pero no sirve para pedir domicilio.');
+        } catch (error) {
+          if (error instanceof DireccionError && (error.estado === 401 || error.codigo === 'sesion_reemplazada')) throw error;
+          this.avisoCobertura.set('No se pudo consultar la cobertura. Puede guardar la dirección; el Backend comprobará la cobertura al pedir domicilio.');
+        }
+      } else this.avisoCobertura.set('Dirección sin ubicación. Puede guardarla, pero para pedir domicilio debe añadir un punto.');
+      await this.direccionesApi.guardar(datos, this.idEnEdicion() ?? undefined);
+      this.idEnEdicion.set(null);
+      this.formularioDireccion.reset();
+      this.direccionEnviada.set(false);
+      this.avisoDirecciones.set('Dirección guardada.');
+      this.direcciones.set(await this.direccionesApi.listar());
+    } catch (error) {
+      this.avisoDirecciones.set(this.mensajeDireccion(error));
+      if (error instanceof DireccionError && error.estado === 401) await this.router.navigateByUrl('/acceso');
+    } finally {
+      this.guardandoDireccion.set(false);
+    }
+  }
+
+  async marcarPrincipal(direccion: Direccion): Promise<void> {
+    if (this.guardandoDireccion()) return;
+    this.guardandoDireccion.set(true);
+    try {
+      await this.direccionesApi.marcarPrincipal(direccion.id_direccion);
+      this.direcciones.set(await this.direccionesApi.listar());
+      this.avisoDirecciones.set('Dirección principal actualizada.');
+    } catch (error) {
+      this.avisoDirecciones.set(this.mensajeDireccion(error));
+      if (error instanceof DireccionError && error.estado === 401) await this.router.navigateByUrl('/acceso');
+    } finally { this.guardandoDireccion.set(false); }
+  }
+
+  async eliminarDireccion(): Promise<void> {
+    const id = this.idPorEliminar();
+    if (id === null || this.guardandoDireccion()) return;
+    this.guardandoDireccion.set(true);
+    try {
+      await this.direccionesApi.eliminar(id);
+      this.idPorEliminar.set(null);
+      if (this.idEnEdicion() === id) {
+        this.idEnEdicion.set(null);
+        this.formularioDireccion.reset();
+        this.direccionEnviada.set(false);
+      }
+      this.direcciones.set(await this.direccionesApi.listar());
+      this.avisoDirecciones.set('Dirección eliminada.');
+    } catch (error) {
+      this.avisoDirecciones.set(this.mensajeDireccion(error));
+      if (error instanceof DireccionError && error.estado === 401) await this.router.navigateByUrl('/acceso');
+    } finally { this.guardandoDireccion.set(false); }
+  }
+
+  private mensajeDireccion(error: unknown): string {
+    if (!(error instanceof DireccionError)) return 'No se pudo gestionar la dirección. Vuelva a intentarlo.';
+    const mensajes: Record<string, string> = {
+      sesion_reemplazada: 'La sesión cambió. Vuelva a consultar sus direcciones.',
+      sesion_no_valida: 'La sesión venció. Inicie sesión de nuevo.',
+      entrada_invalida: 'Revise la dirección y las coordenadas ingresadas.',
+      no_encontrado: 'La dirección ya no está disponible. Actualice la lista.',
+      limite_direcciones: 'Alcanzó el límite de 10 direcciones.',
+      direccion_en_uso: 'No se puede eliminar una dirección utilizada por un pedido.',
+      conflicto: 'La dirección cambió. Vuelva a consultar la lista.',
+      conflicto_concurrencia: 'El servicio está ocupado. Inténtelo más tarde.',
+      sin_conexion: 'Sin conexión. No se guardó ninguna operación para enviarla después.',
+    };
+    return mensajes[error.codigo] ?? 'El servicio de direcciones no está disponible. Inténtelo más tarde.';
   }
 
   errorPerfil(campo: CampoPerfil): string | null {

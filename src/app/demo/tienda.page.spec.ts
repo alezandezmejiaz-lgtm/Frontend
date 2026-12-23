@@ -4,6 +4,7 @@ import { TiendaPage } from './tienda.page';
 import { PedidosService, PedidoError, type Cotizacion } from './pedidos.service';
 import { SesionService } from '../acceso/sesion.service';
 import { EstadoCompra } from './compra-estado';
+import { DireccionesService } from '../cuenta/direcciones.service';
 
 // DOBLES DECLARADOS de E17/E1 y sesión. Las pruebas NO comprueban una integración Backend real.
 const cotizacion = {
@@ -18,6 +19,8 @@ const pedido = { id_pedido: '1', codigo: 'PED-PRUEBA', estado: 'pendiente', tota
 describe('TiendaPage · retiro y efectivo', () => {
   const sesion = { credencial: 'jwt-doble', sujeto: '1', cerrar: vi.fn().mockResolvedValue(undefined) };
   const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn() };
+  const direccionesApi = { listar: vi.fn() };
+  const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: true };
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
@@ -28,8 +31,9 @@ describe('TiendaPage · retiro y efectivo', () => {
     sesion.cerrar.mockClear();
     servicio.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
     servicio.detalle.mockReset().mockResolvedValue({ ...pedido, pago: { metodo: 'efectivo', estado: 'pendiente', monto: '12.50' } });
+    direccionesApi.listar.mockReset().mockResolvedValue([direccion]);
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ datos: [] }), { status: 200 }));
-    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }] });
+    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }] });
   });
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
 
@@ -53,6 +57,57 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(pagina.vista()).toBe('revision');
     expect(fixture.nativeElement.textContent).toContain('USD 12.50');
     expect(fixture.nativeElement.textContent).toContain('Retiro en el local');
+  });
+
+  it('domicilio exige dirección ubicada y utiliza los importes E17 en revisión y E1', async () => {
+    const { fixture, pagina } = await abrir();
+    pagina.vista.set('carrito');
+    await pagina.seleccionarModalidad('domicilio');
+    pagina.cotizacion.set(null);
+    await pagina.cotizar();
+    expect(pagina.avisoDirecciones()).toContain('Seleccione');
+    pagina.direccionElegida.set('4');
+    const cotizada = { ...cotizacion, modalidad_entrega: 'domicilio' as const, id_direccion: '4', costo_entrega: '3.15', total_cotizado: '15.65' };
+    servicio.cotizar.mockResolvedValueOnce({ cotizacion: cotizada });
+    await pagina.cotizar();
+    expect(servicio.cotizar).toHaveBeenLastCalledWith([{ id_producto: '1', cantidad: 1 }], cotizacion.token, { modalidad_entrega: 'domicilio', id_direccion: '4' });
+    pagina.modalidad.set('retiro');
+    servicio.cotizar.mockResolvedValueOnce({ cotizacion: { ...cotizada, identidad_compra: 'heredada' } });
+    await pagina.cotizar(true);
+    expect(pagina.modalidad()).toBe('domicilio');
+    expect(pagina.direccionElegida()).toBe('4');
+    pagina.continuar('domicilio'); pagina.continuar('pago'); pagina.continuar('revision');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('USD 3.15');
+    expect(fixture.nativeElement.textContent).toContain('USD 15.65');
+    await pagina.registrar();
+    expect(servicio.registrar).toHaveBeenCalledWith({ ...cotizada, identidad_compra: 'heredada' }, '');
+  });
+
+  it('422 cobertura orienta al retiro sin simular pedido; 409 tras E1 incierto impide cotizar otra vez', async () => {
+    const { pagina } = await abrir();
+    pagina.vista.set('carrito');
+    await pagina.seleccionarModalidad('domicilio');
+    pagina.direccionElegida.set('4');
+    servicio.cotizar.mockRejectedValueOnce(new PedidoError(422, 'fuera_de_cobertura'));
+    await pagina.cotizar();
+    expect(pagina.avisoCompra()).toContain('Elija retiro');
+    expect(pagina.pedido()).toBeNull();
+    pagina.elegirRetiro();
+    expect(pagina.modalidad()).toBe('retiro');
+    servicio.cotizar.mockResolvedValueOnce({ cotizacion: { ...cotizacion, modalidad_entrega: 'domicilio', id_direccion: '4' } });
+    await pagina.seleccionarModalidad('domicilio');
+    pagina.direccionElegida.set('4');
+    await pagina.cotizar();
+    pagina.continuar('domicilio'); pagina.continuar('pago'); pagina.continuar('revision');
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(409, 'horario_no_configurado'));
+    await pagina.registrar();
+    expect(pagina.avisoCompra()).toContain('Domicilio no está disponible');
+    const anterior = servicio.cotizar.mock.calls.length;
+    pagina.elegirRetiro();
+    await pagina.cotizar();
+    expect(servicio.cotizar.mock.calls.length).toBe(anterior);
+    expect(pagina.guardada?.fase).toBe('resultado_desconocido');
   });
 
   it('bloquea doble envío, registra 201 pendiente y 200 idempotente sin declararlo confirmado', async () => {

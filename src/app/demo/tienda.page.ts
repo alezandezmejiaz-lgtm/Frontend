@@ -5,6 +5,7 @@ import { SesionService } from '../acceso/sesion.service';
 import { EstadoCompra, type CompraGuardada } from './compra-estado';
 import { PedidosService, PedidoError, type Cotizacion, type Pedido, type ResultadoCotizacion } from './pedidos.service';
 import { apiUrl, imagenBackendUrl } from './api-base';
+import { DireccionError, DireccionesService, type Direccion } from '../cuenta/direcciones.service';
 
 interface Producto {
   id: number;
@@ -28,6 +29,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private readonly sesion = inject(SesionService);
   private readonly router = inject(Router);
   private readonly pedidos = inject(PedidosService);
+  private readonly direccionesApi = inject(DireccionesService);
   private readonly compra = inject(EstadoCompra);
   private readonly injector = inject(Injector);
   private readonly botonCancelarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonCancelarCierre');
@@ -38,7 +40,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly mensaje = signal('');
   readonly productos = signal<Producto[]>([]);
   readonly categoria = signal('Todas');
-  readonly vista = signal<'catalogo' | 'carrito' | 'resumen' | 'retiro' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
+  readonly vista = signal<'catalogo' | 'carrito' | 'resumen' | 'retiro' | 'domicilio' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
   readonly cotizacion = signal<Cotizacion | null>(null);
   readonly pedido = signal<Pedido | null>(null);
   readonly idempotente = signal(false);
@@ -47,6 +49,12 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly avisoCompra = signal('');
   readonly accionError = signal<'carrito' | 'recotizar' | 'consultar' | 'acceso' | 'revision'>('carrito');
   readonly observaciones = signal('');
+  readonly modalidad = signal<'retiro' | 'domicilio'>('retiro');
+  readonly direcciones = signal<Direccion[]>([]);
+  readonly direccionElegida = signal('');
+  readonly cargandoDirecciones = signal(false);
+  readonly avisoDirecciones = signal('');
+  readonly direccionSeleccionada = computed(() => this.direcciones().find((d) => String(d.id_direccion) === this.direccionElegida()) ?? null);
   readonly confirmarCierre = signal(false);
   readonly pedidoReciente = signal<Pedido | null>(null);
   readonly avisoReciente = signal('');
@@ -240,6 +248,43 @@ export class TiendaPage implements OnInit, OnDestroy {
     void this.cargar('');
   }
 
+  async seleccionarModalidad(modalidad: 'retiro' | 'domicilio'): Promise<void> {
+    if (this.procesando() || this.guardada && this.guardada.fase !== 'sin_enviar') return;
+    this.modalidad.set(modalidad);
+    this.direccionElegida.set('');
+    this.avisoDirecciones.set('');
+    if (modalidad === 'domicilio') await this.cargarDirecciones();
+  }
+
+  elegirRetiro(): void {
+    if (this.procesando() || this.guardada && this.guardada.fase !== 'sin_enviar') return;
+    void this.seleccionarModalidad('retiro');
+    this.verCarrito();
+  }
+
+  async cargarDirecciones(): Promise<void> {
+    if (this.cargandoDirecciones() || this.procesando()) return;
+    this.cargandoDirecciones.set(true);
+    this.avisoDirecciones.set('');
+    try {
+      const lista = await this.direccionesApi.listar();
+      this.direcciones.set(lista);
+      if (!lista.some((d) => String(d.id_direccion) === this.direccionElegida() && d.latitud !== null && d.longitud !== null)) {
+        this.direccionElegida.set('');
+      }
+    } catch (error) {
+      this.direcciones.set([]);
+      this.direccionElegida.set('');
+      if (error instanceof DireccionError && error.estado === 401) this.problema(new PedidoError(401, 'sesion_no_valida'), 'carrito');
+      else this.avisoDirecciones.set('No se pudieron cargar las direcciones. Reintenta o elige retiro.');
+    } finally { this.cargandoDirecciones.set(false); }
+  }
+
+  editarDireccionEntrega(): void {
+    if (this.procesando()) return;
+    void this.router.navigateByUrl('/cuenta');
+  }
+
   imagenDe(p: Producto): string {
     try { return p.imagenUrl ? imagenBackendUrl(p.imagenUrl) : 'assets/productos/' + p.imagen; }
     catch { return 'assets/productos/' + p.imagen; }
@@ -324,6 +369,8 @@ export class TiendaPage implements OnInit, OnDestroy {
       }
     }
     this.cotizacion.set(resultado.cotizacion);
+    this.modalidad.set(resultado.cotizacion.modalidad_entrega);
+    this.direccionElegida.set(resultado.cotizacion.id_direccion ?? '');
     this.actualizarReloj(resultado.cotizacion);
     this.pedido.set(null);
     this.guardar({ fase: incierta ? 'resultado_desconocido' : 'sin_enviar',
@@ -344,12 +391,14 @@ export class TiendaPage implements OnInit, OnDestroy {
   /** La carga del token firmado NO está cifrada: incluye titular, líneas e importes.
    * Se extraen solo pistas estructurales para E17; Backend verifica firma y titular.
    */
-  private cargaAnterior(token: string): { id_cotizacion: string; detalles: { id_producto: string; cantidad: number }[] } {
+  private cargaAnterior(token: string): { id_cotizacion: string; detalles: { id_producto: string; cantidad: number }[];
+    entrega?: { modalidad_entrega: 'domicilio'; id_direccion: string } } {
     try {
       const partes = token.split('.');
       if (partes.length !== 2 || token.length > 8000) throw new Error('token_no_valido');
       const carga = JSON.parse(atob(partes[0].replace(/-/g, '+').replace(/_/g, '/'))) as {
         id_cotizacion?: unknown; lineas?: { id_producto?: unknown; cantidad?: unknown }[];
+        modalidad_entrega?: unknown; id_direccion?: unknown;
       };
       if (typeof carga.id_cotizacion !== 'string' || !Array.isArray(carga.lineas) ||
           carga.lineas.length < 1 || carga.lineas.length > 50 ||
@@ -357,8 +406,11 @@ export class TiendaPage implements OnInit, OnDestroy {
             Number.isSafeInteger(l.cantidad) && Number(l.cantidad) >= 1 && Number(l.cantidad) <= 999)) {
         throw new Error('carga_no_valida');
       }
+      if (carga.modalidad_entrega === 'domicilio' &&
+          !(typeof carga.id_direccion === 'string' && /^[1-9]\d{0,18}$/.test(carga.id_direccion))) throw new Error('direccion_no_recuperable');
       return { id_cotizacion: carga.id_cotizacion,
-        detalles: carga.lineas as { id_producto: string; cantidad: number }[] };
+        detalles: carga.lineas as { id_producto: string; cantidad: number }[],
+        ...(carga.modalidad_entrega === 'domicilio' ? { entrega: { modalidad_entrega: 'domicilio' as const, id_direccion: carga.id_direccion as string } } : {}) };
     } catch { throw new Error('estado_no_recuperable'); }
   }
 
@@ -374,19 +426,34 @@ export class TiendaPage implements OnInit, OnDestroy {
       return;
     }
     const detalles = this.carrito().map((l) => ({ id_producto: String(l.producto.id), cantidad: l.cantidad }));
+    let entrega: { modalidad_entrega: 'domicilio'; id_direccion: string } | undefined;
     if (revisarAnterior && this.guardada) {
       // La consulta de resolución conserva las líneas originales, incluso si cambió el carrito.
       let resultado: { id_producto: string; cantidad: number }[];
       try {
-        resultado = this.guardada.cotizacion?.detalles.map((l) => ({ id_producto: l.id_producto, cantidad: l.cantidad })) ??
-          this.cargaAnterior(this.guardada.token ?? '').detalles;
+        const previa = this.guardada.cotizacion;
+        const carga = this.cargaAnterior(previa?.token ?? this.guardada.token ?? '');
+        resultado = previa?.detalles.map((l) => ({ id_producto: l.id_producto, cantidad: l.cantidad })) ?? carga.detalles;
+        entrega = previa?.modalidad_entrega === 'domicilio' && previa.id_direccion
+          ? { modalidad_entrega: 'domicilio', id_direccion: previa.id_direccion } : carga.entrega;
       } catch { this.vista.set('incierto'); this.avisoCompra.set('La compra anterior no se puede recuperar. No se enviará otra.'); return; }
       detalles.splice(0, detalles.length, ...resultado);
+    }
+    if (!revisarAnterior && this.modalidad() === 'domicilio') {
+      const direccion = this.direccionSeleccionada();
+      if (!direccion || direccion.latitud === null || direccion.longitud === null) {
+        this.avisoDirecciones.set('Seleccione una dirección guardada con ubicación o edítela en Mi cuenta.');
+        return;
+      }
+      entrega = { modalidad_entrega: 'domicilio', id_direccion: String(direccion.id_direccion) };
     }
     if (!detalles.length) { this.mostrarError('Agrega productos antes de cotizar.', 'carrito'); return; }
     this.procesando.set(true);
     try {
-      const resultado = await this.pedidos.cotizar(detalles, this.guardada?.cotizacion?.token ?? this.guardada?.token);
+      const anterior = this.guardada?.cotizacion?.token ?? this.guardada?.token;
+      const resultado = entrega
+        ? await this.pedidos.cotizar(detalles, anterior, entrega)
+        : await this.pedidos.cotizar(detalles, anterior);
       await this.aplicar(resultado);
     } catch (error) {
       if (error instanceof PedidoError) this.problema(error, revisarAnterior ? 'consultar' : 'carrito');
@@ -397,7 +464,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     } finally { this.procesando.set(false); }
   }
 
-  continuar(siguiente: 'retiro' | 'pago' | 'revision'): void {
+  continuar(siguiente: 'retiro' | 'domicilio' | 'pago' | 'revision'): void {
     if (this.segundos() === 0) { this.mostrarError('La cotización caducó. Actualiza precios y cotiza de nuevo.', 'recotizar'); return; }
     this.vista.set(siguiente);
   }
@@ -485,6 +552,9 @@ export class TiendaPage implements OnInit, OnDestroy {
       sin_permiso: 'Tu cuenta no tiene permiso para registrar este pedido.',
       fuera_de_horario: 'El local está fuera de horario. No se registró el pedido.',
       horario_no_configurado: 'El horario no está disponible. No se registró el pedido.',
+      cobertura_no_configurada: 'Domicilio no está disponible por falta de cobertura configurada. Puede elegir retiro.',
+      fuera_de_cobertura: 'La dirección está fuera de la cobertura autorizada para domicilio. Elija retiro u otra dirección.',
+      direccion_sin_ubicacion: 'La dirección no tiene ubicación. Edítela en Mi cuenta o elija retiro.',
       producto_no_disponible: 'Un producto ya no está disponible. Actualiza el carrito y cotiza de nuevo.',
       stock_insuficiente: 'No hay existencias suficientes. Revisa el carrito y vuelve a cotizar.',
       cotizacion_caducada: 'La cotización caducó. Actualiza precios y cotiza de nuevo.',
@@ -503,7 +573,10 @@ export class TiendaPage implements OnInit, OnDestroy {
       ['cotizacion_caducada', 'precio_cambiado', 'cotizacion_invalida'].includes(error.codigo) ? 'recotizar' :
       error.codigo === 'conflicto_idempotencia' ? 'consultar' : porDefecto;
     const corregirCarrito = ['entrada_invalida', 'producto_no_disponible', 'stock_insuficiente', 'edad_no_verificada', 'telefono_no_valido'];
-    this.mostrarError(codigos[error.codigo] ?? 'No se pudo registrar el pedido. Consulta antes de repetir.',
+    const mensaje = error.codigo === 'horario_no_configurado' && (this.cotizacion()?.modalidad_entrega === 'domicilio' || this.modalidad() === 'domicilio')
+      ? 'Domicilio no está disponible por falta de horario configurado. Puede elegir retiro.'
+      : codigos[error.codigo] ?? 'No se pudo registrar el pedido. Consulta antes de repetir.';
+    this.mostrarError(mensaje,
       protegerCompra ? (error.estado === 401 ? 'acceso' : 'consultar') : corregirCarrito.includes(error.codigo) ? 'carrito' : accion);
   }
 

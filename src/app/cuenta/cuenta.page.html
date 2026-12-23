@@ -34,6 +34,66 @@
         </form>
         @if (avisoPerfil()) { <p role="status">{{ avisoPerfil() }}</p> }
       </section>
+      <section class="panel" aria-labelledby="titulo-direcciones">
+        <h2 id="titulo-direcciones">Direcciones de entrega</h2>
+        <p>Puede guardar una dirección fuera de Junín, pero solo las ubicaciones dentro de la cobertura autorizada sirven para pedir a domicilio.</p>
+        @if (cargandoDirecciones()) { <p role="status">Cargando direcciones…</p> }
+        @if (avisoDirecciones()) { <p role="status">{{ avisoDirecciones() }}</p> }
+        @if (!cargandoDirecciones() && !direcciones().length) { <p>No tiene direcciones guardadas.</p> }
+        <ul class="lista-direcciones">
+          @for (item of direcciones(); track item.id_direccion) {
+            <li>
+              <strong>{{ item.direccion }}</strong> @if (item.principal) { <span>· Principal</span> }
+              @if (item.referencia) { <p>{{ item.referencia }}</p> }
+              <p>{{ item.latitud !== null && item.longitud !== null ? 'Con ubicación guardada' : 'Sin ubicación para domicilio' }}</p>
+              @if (item.latitud !== null && item.longitud !== null) { <p>Latitud: {{ item.latitud }} · Longitud: {{ item.longitud }}</p> }
+              <div class="acciones-direccion">
+                <button type="button" [disabled]="guardandoDireccion() || localizando()" (click)="editarDireccion(item)">Editar</button>
+                <button type="button" [disabled]="guardandoDireccion() || item.principal" (click)="marcarPrincipal(item)">Marcar principal</button>
+                <button type="button" [disabled]="guardandoDireccion()" (click)="idPorEliminar.set(item.id_direccion)">Eliminar</button>
+              </div>
+              @if (idPorEliminar() === item.id_direccion) {
+                <p role="alert">¿Eliminar esta dirección? Esta acción no se puede deshacer.</p>
+                <button type="button" [disabled]="guardandoDireccion()" (click)="eliminarDireccion()">Confirmar eliminación</button>
+                <button type="button" class="enlace" (click)="idPorEliminar.set(null)">Cancelar</button>
+              }
+            </li>
+          }
+        </ul>
+        <h3>{{ idEnEdicion() === null ? 'Agregar dirección' : 'Editar dirección' }}</h3>
+        <form [formGroup]="formularioDireccion" (ngSubmit)="guardarDireccion()" novalidate>
+          <div class="campo">
+            <label for="direccion-texto">Dirección escrita</label>
+            <input id="direccion-texto" type="text" formControlName="direccion" maxlength="255" autocomplete="street-address" [attr.aria-invalid]="!!errorDireccion('direccion')" [attr.aria-describedby]="errorDireccion('direccion') ? 'error-direccion-texto' : null" />
+            @if (errorDireccion('direccion'); as error) { <p id="error-direccion-texto" role="alert" class="error">{{ error }}</p> }
+          </div>
+          <div class="campo">
+            <label for="direccion-referencia">Referencia (opcional)</label>
+            <input id="direccion-referencia" type="text" formControlName="referencia" maxlength="255" [attr.aria-invalid]="!!errorDireccion('referencia')" [attr.aria-describedby]="errorDireccion('referencia') ? 'error-direccion-referencia' : null" />
+            @if (errorDireccion('referencia'); as error) { <p id="error-direccion-referencia" role="alert" class="error">{{ error }}</p> }
+          </div>
+          <p>Ubicación: autorice el acceso solo si desea usar su posición actual. También puede introducir ambas coordenadas manualmente.</p>
+          <button type="button" [disabled]="localizando() || guardandoDireccion()" (click)="usarMiUbicacion()">{{ localizando() ? 'Buscando ubicación…' : 'Usar mi ubicación actual' }}</button>
+          @if (avisoUbicacion()) { <p role="status">{{ avisoUbicacion() }}</p> }
+          <div class="campo">
+            <label for="direccion-latitud">Latitud (alternativa manual)</label>
+            <input id="direccion-latitud" type="text" inputmode="decimal" formControlName="latitud" [attr.aria-invalid]="!!errorDireccion('latitud')" [attr.aria-describedby]="errorDireccion('latitud') ? 'error-direccion-latitud' : null" />
+            @if (errorDireccion('latitud'); as error) { <p id="error-direccion-latitud" role="alert" class="error">{{ error }}</p> }
+          </div>
+          <div class="campo">
+            <label for="direccion-longitud">Longitud (alternativa manual)</label>
+            <input id="direccion-longitud" type="text" inputmode="decimal" formControlName="longitud" [attr.aria-invalid]="!!errorDireccion('longitud')" [attr.aria-describedby]="errorDireccion('longitud') ? 'error-direccion-longitud' : null" />
+            @if (errorDireccion('longitud'); as error) { <p id="error-direccion-longitud" role="alert" class="error">{{ error }}</p> }
+          </div>
+          <label class="principal"><input type="checkbox" formControlName="principal" /> Usar como dirección principal</label>
+          <div class="acciones-direccion">
+            <button type="submit" [disabled]="guardandoDireccion() || cargandoDirecciones() || localizando()">{{ guardandoDireccion() ? 'Guardando…' : 'Guardar dirección' }}</button>
+            @if (idEnEdicion() !== null) { <button type="button" class="enlace" [disabled]="guardandoDireccion() || localizando()" (click)="nuevaDireccion()">Cancelar edición</button> }
+          </div>
+        </form>
+        @if (avisoCobertura()) { <p role="status">{{ avisoCobertura() }}</p> }
+        <p class="ayuda">Datos de cobertura: © OpenStreetMap contributors. El Backend decide la cobertura definitiva al registrar el pedido.</p>
+      </section>
       <section class="panel" aria-labelledby="titulo-contrasena">
         <h2 id="titulo-contrasena">Cambiar contraseña</h2>
         <form [formGroup]="formularioContrasena" (ngSubmit)="cambiarContrasena()" novalidate>

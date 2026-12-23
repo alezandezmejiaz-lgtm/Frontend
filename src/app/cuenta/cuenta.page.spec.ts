@@ -5,10 +5,15 @@ import { CuentaPage } from './cuenta.page';
 import { AccesoPage } from '../acceso/acceso.page';
 import { SesionService } from '../acceso/sesion.service';
 import { routes } from '../app.routes';
+import { DireccionesService } from './direcciones.service';
 
 describe('CuentaPage', () => {
   const perfil = { id_usuario: '1', rol: 'Usuario' as const, nombre_completo: 'Ana', telefono: '0999999999', correo: 'ana@test.local' };
-  beforeEach(() => TestBed.configureTestingModule({ providers: [provideRouter(routes)] }));
+  const direcciones = { listar: vi.fn().mockResolvedValue([]), guardar: vi.fn(), eliminar: vi.fn(), marcarPrincipal: vi.fn(), cobertura: vi.fn() };
+  beforeEach(() => {
+    direcciones.listar.mockReset().mockResolvedValue([]);
+    TestBed.configureTestingModule({ providers: [provideRouter(routes), { provide: DireccionesService, useValue: direcciones }] });
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it('registra /cuenta con el guard de Usuario', () => {
@@ -141,5 +146,76 @@ describe('CuentaPage', () => {
     expect(sesion.tieneSesion).toBe(false);
     expect(fetchEspia).toHaveBeenLastCalledWith('/api/usuarios/sesion', expect.objectContaining({ method: 'DELETE' }));
     expect(navegar).toHaveBeenCalledWith('/acceso');
+  });
+
+  it('lista direcciones propias, edita, consulta E15 y permite guardar fuera de cobertura', async () => {
+    const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: true };
+    direcciones.listar.mockResolvedValue([direccion]);
+    direcciones.cobertura.mockResolvedValue(false);
+    direcciones.guardar.mockResolvedValue(direccion);
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    await pagina.cargarDirecciones();
+    expect(pagina.direcciones()).toEqual([direccion]);
+    pagina.editarDireccion(direccion);
+    expect(pagina.formularioDireccion.controls.direccion.value).toBe('Calle Central');
+    await pagina.guardarDireccion();
+    expect(direcciones.cobertura).toHaveBeenCalledWith('-0.93333333', '-80.20000000');
+    expect(direcciones.guardar).toHaveBeenCalledWith(expect.objectContaining({ direccion: 'Calle Central', latitud: '-0.93333333' }), '4');
+    expect(pagina.avisoCobertura()).toContain('fuera de la cobertura');
+    expect(pagina.avisoDirecciones()).toBe('Dirección guardada.');
+  });
+
+  it('rechaza coordenadas incompletas y permite guardar sin ubicación si la geolocalización no está disponible', async () => {
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.formularioDireccion.patchValue({ direccion: 'Calle Central', latitud: '-0.9' });
+    await pagina.guardarDireccion();
+    expect(pagina.errorDireccion('latitud')).toContain('latitud y longitud');
+    expect(direcciones.guardar).not.toHaveBeenCalled();
+    pagina.formularioDireccion.patchValue({ latitud: '', longitud: '' });
+    direcciones.guardar.mockResolvedValue({ id_direccion: '2', direccion: 'Calle Central', referencia: null, latitud: null, longitud: null, principal: true });
+    await pagina.guardarDireccion();
+    expect(direcciones.cobertura).not.toHaveBeenCalled();
+    expect(direcciones.guardar).toHaveBeenCalledWith(expect.objectContaining({ latitud: null, longitud: null }), undefined);
+    expect(pagina.avisoCobertura()).toContain('sin ubicación');
+  });
+
+  it('confirma eliminación, permite marcar principal y no elimina sin confirmación', async () => {
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: null, longitud: null, principal: false };
+    direcciones.eliminar.mockResolvedValue(undefined);
+    direcciones.marcarPrincipal.mockResolvedValue({ ...direccion, principal: true });
+    await pagina.eliminarDireccion();
+    expect(direcciones.eliminar).not.toHaveBeenCalled();
+    await pagina.marcarPrincipal(direccion);
+    expect(direcciones.marcarPrincipal).toHaveBeenCalledWith('4');
+    pagina.idPorEliminar.set('4');
+    pagina.editarDireccion(direccion);
+    await pagina.eliminarDireccion();
+    expect(direcciones.eliminar).toHaveBeenCalledWith('4');
+    expect(pagina.idPorEliminar()).toBeNull();
+    expect(pagina.idEnEdicion()).toBeNull();
+    expect(pagina.formularioDireccion.controls.direccion.value).toBe('');
+  });
+
+  it('permiso de ubicación denegado y fallo síncrono dejan habilitada la alternativa manual', () => {
+    const anterior = Object.getOwnPropertyDescriptor(navigator, 'geolocation');
+    try {
+      Object.defineProperty(navigator, 'geolocation', { configurable: true, value: {
+        getCurrentPosition: (_aceptar: PositionCallback, rechazar: PositionErrorCallback) => rechazar({ code: 1 } as GeolocationPositionError),
+      } });
+      const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+      pagina.usarMiUbicacion();
+      expect(pagina.localizando()).toBe(false);
+      expect(pagina.avisoUbicacion()).toContain('Permiso de ubicación denegado');
+      Object.defineProperty(navigator, 'geolocation', { configurable: true, value: {
+        getCurrentPosition: () => { throw new Error('no_disponible'); },
+      } });
+      pagina.usarMiUbicacion();
+      expect(pagina.localizando()).toBe(false);
+      expect(pagina.avisoUbicacion()).toContain('manualmente');
+    } finally {
+      if (anterior) Object.defineProperty(navigator, 'geolocation', anterior);
+      else Reflect.deleteProperty(navigator, 'geolocation');
+    }
   });
 });

@@ -47,6 +47,32 @@ describe('PedidosService · contrato Rev. 4', () => {
     expect(opciones?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer jwt-en-memoria' }));
   });
 
+  it('E17 y E1 a domicilio envían la dirección seleccionada y muestran importes del servidor sin recalcular', async () => {
+    const domicilio: Cotizacion = { ...c, modalidad_entrega: 'domicilio', costo_entrega: '3.15', total_cotizado: '28.15' };
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(simular({ cotizacion: domicilio }))
+      .mockResolvedValueOnce(simular({ pedido: { ...pedido, total: '28.15' }, idempotente: false }, 201));
+    const api = TestBed.inject(PedidosService);
+    const resultado = await api.cotizar([{ id_producto: '12', cantidad: 2 }], undefined, { modalidad_entrega: 'domicilio', id_direccion: '4' });
+    expect(JSON.parse(fetchDoble.mock.calls[0][1]?.body as string)).toEqual({ modalidad_entrega: 'domicilio', detalles: [{ id_producto: '12', cantidad: 2 }], id_direccion: '4' });
+    expect('cotizacion' in resultado && resultado.cotizacion).toMatchObject({ costo_entrega: '3.15', total_cotizado: '28.15', id_direccion: '4' });
+    if (!('cotizacion' in resultado)) throw new Error('cotizacion_esperada');
+    await api.registrar(resultado.cotizacion, '');
+    expect(JSON.parse(fetchDoble.mock.calls[1][1]?.body as string)).toEqual({ cotizacion: domicilio.token, total_cotizado: '28.15', metodo_pago: 'efectivo', id_direccion: '4' });
+    expect(fetchDoble.mock.calls[1][0]).toBe('/api/pedidos');
+  });
+
+  it('requiere dirección válida para domicilio y conserva errores del Backend', async () => {
+    const api = TestBed.inject(PedidosService);
+    await expect(api.registrar({ ...c, modalidad_entrega: 'domicilio' }, '')).rejects.toMatchObject({ codigo: 'entrada_invalida' });
+    await expect(api.cotizar(c.detalles, undefined, { modalidad_entrega: 'domicilio', id_direccion: '../4' })).rejects.toMatchObject({ codigo: 'entrada_invalida' });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(simular({ error: 'fuera_de_cobertura' }, 422))
+      .mockResolvedValueOnce(simular({ error: 'direccion_sin_ubicacion' }, 422))
+      .mockResolvedValueOnce(simular({ error: 'cobertura_no_configurada' }, 409));
+    for (const codigo of ['fuera_de_cobertura', 'direccion_sin_ubicacion', 'cobertura_no_configurada']) {
+      await expect(api.cotizar([{ id_producto: '12', cantidad: 2 }], undefined, { modalidad_entrega: 'domicilio', id_direccion: '4' })).rejects.toMatchObject({ codigo });
+    }
+  });
+
   it('E1 usa token y total cotizado, reconoce 201 pendiente y 200 idempotente', async () => {
     const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(simular({ pedido, idempotente: false }, 201))
       .mockResolvedValueOnce(simular({ pedido, idempotente: true }, 200));
