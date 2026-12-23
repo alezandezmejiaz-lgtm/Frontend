@@ -6,6 +6,7 @@ import { EstadoCompra, type CompraGuardada } from './compra-estado';
 import { PedidosService, PedidoError, type Cotizacion, type Pedido, type ResultadoCotizacion } from './pedidos.service';
 import { apiUrl, imagenBackendUrl } from './api-base';
 import { DireccionError, DireccionesService, type Direccion } from '../cuenta/direcciones.service';
+import { CarritoService } from './carrito.service';
 
 interface Producto {
   id: number;
@@ -31,6 +32,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private readonly pedidos = inject(PedidosService);
   private readonly direccionesApi = inject(DireccionesService);
   private readonly compra = inject(EstadoCompra);
+  private readonly carritoLocal = inject(CarritoService);
   private readonly injector = inject(Injector);
   private readonly botonCancelarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonCancelarCierre');
   private readonly botonConfirmarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonConfirmarCierre');
@@ -64,6 +66,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     return `${String(Math.floor(segundos / 60)).padStart(2, '0')}:${String(segundos % 60).padStart(2, '0')}`;
   });
   readonly carrito = signal<{ producto: Producto; cantidad: number }[]>([]);
+  readonly avisoCarrito = signal('');
   readonly categorias = computed(() => ['Todas', ...new Set(this.productos().map((p) => p.categoria))]);
 
   readonly soloDisponibles = signal(false);
@@ -91,6 +94,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   private vigenciaInicial = 0;
   private identidadRevisada = false;
   private sujetoCompra: string | null = null;
+  private carritoRecuperado = false;
+  private modificacionCarrito: number | null = null;
   guardada: CompraGuardada | null = null;
 
   private readonly alVolver = () => {
@@ -99,9 +104,9 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     document.addEventListener('visibilitychange', this.alVolver);
-    void this.cargar();
     const sujeto = this.sesion.sujeto;
     this.sujetoCompra = sujeto;
+    void this.cargar();
     if (sujeto) {
       try {
         this.compra.vincular(sujeto);
@@ -195,6 +200,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.cotizacion.set(null);
     this.guardada = null;
     this.pedido.set(null);
+    this.limpiarCarritoFinalizado();
     await this.sesion.cerrar();
     await this.router.navigateByUrl('/acceso');
   }
@@ -244,6 +250,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   /** Al abrir el carrito se consulta el catálogo completo para retirar lo desactivado (RF-028). */
   verCarrito(): void {
     if (this.procesando()) return;
+    this.verificarVigenciaCarrito();
     this.vista.set('carrito');
     void this.cargar('');
   }
@@ -293,20 +300,21 @@ export class TiendaPage implements OnInit, OnDestroy {
   async cargar(texto = this.texto): Promise<void> {
     this.texto = texto;
     const actual = ++this.solicitud;
+    const sujeto = this.sesion.sujeto;
     this.estado.set('cargando');
     try {
       const respuesta = await fetch(apiUrl(`/demo/catalogo?nombre=${encodeURIComponent(texto)}`), {
         signal: AbortSignal.timeout(5000),
       });
-      if (actual !== this.solicitud) return;
+      if (actual !== this.solicitud || sujeto !== this.sesion.sujeto) return;
       if (respuesta.status === 400) {
         return this.fallar('Búsqueda no válida: use solo letras y números (máximo 40).');
       }
       if (!respuesta.ok) return this.fallar(`El servicio respondió con error ${respuesta.status}.`);
       const cuerpo = (await respuesta.json()) as { datos: Producto[] };
-      if (actual !== this.solicitud) return;
+      if (actual !== this.solicitud || sujeto !== this.sesion.sujeto) return;
       this.productos.set(cuerpo.datos);
-      this.ajustarCarrito(cuerpo.datos);
+      this.ajustarCarrito(cuerpo.datos, texto === '');
       this.estado.set('listo');
     } catch {
       if (actual === this.solicitud) this.fallar('No se pudo conectar con el servicio.');
@@ -319,19 +327,58 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   /** Suma o resta unidades sin superar las existencias ni agregar agotados (RF-028, RF-040 a RF-042). */
   cambiar(producto: Producto, delta: number): void {
+    const vencido = this.verificarVigenciaCarrito();
+    if (this.procesando() || !producto.disponible || !Number.isSafeInteger(producto.stock) ||
+        !Number.isFinite(producto.precio) || producto.precio < 0) return;
     const cantidad = Math.max(0, Math.min(producto.stock, this.cantidadDe(producto.id) + delta));
+    if (cantidad === this.cantidadDe(producto.id)) return;
     const resto = this.carrito().filter((l) => l.producto.id !== producto.id);
     const indice = this.carrito().findIndex((l) => l.producto.id === producto.id);
     if (cantidad > 0) resto.splice(indice < 0 ? resto.length : indice, 0, { producto, cantidad });
     this.carrito.set(resto);
+    this.persistirCarrito();
+    if (vencido && !this.avisoCarrito()) this.avisoCarrito.set('El carrito anterior venció tras 24 horas. Se inició uno nuevo.');
   }
 
   eliminar(id: number): void {
+    this.verificarVigenciaCarrito();
+    if (!this.cantidadDe(id)) return;
     this.carrito.set(this.carrito().filter((l) => l.producto.id !== id));
+    this.persistirCarrito();
   }
 
   vaciar(): void {
+    this.verificarVigenciaCarrito();
+    if (!this.carrito().length) return;
     this.carrito.set([]);
+    this.persistirCarrito();
+  }
+
+  private persistirCarrito(): void {
+    this.carritoRecuperado = true;
+    this.modificacionCarrito = Date.now();
+    const guardado = this.carritoLocal.guardar(this.sesion.sujeto, this.carrito().map((l) =>
+      ({ id_producto: l.producto.id, cantidad: l.cantidad })), this.modificacionCarrito);
+    this.avisoCarrito.set(guardado ? '' : 'No se pudo guardar el carrito en este dispositivo. Se perderá al cerrar la página.');
+  }
+
+  private verificarVigenciaCarrito(): boolean {
+    const fecha = this.modificacionCarrito;
+    if (fecha === null || Date.now() >= fecha && Date.now() - fecha < 24 * 60 * 60 * 1000) return false;
+    this.carritoLocal.limpiar(this.sesion.sujeto);
+    this.carrito.set([]);
+    this.modificacionCarrito = null;
+    this.avisoCarrito.set('El carrito guardado venció tras 24 horas y se descartó.');
+    return true;
+  }
+
+  private limpiarCarritoFinalizado(): void {
+    this.carrito.set([]);
+    this.modificacionCarrito = null;
+    this.carritoRecuperado = true;
+    if (!this.carritoLocal.limpiar(this.sesion.sujeto))
+      this.avisoCarrito.set('No se pudo borrar el carrito guardado de este dispositivo.');
+    else this.avisoCarrito.set('');
   }
 
   private actualizarReloj(cotizacion: Cotizacion): void {
@@ -350,6 +397,7 @@ export class TiendaPage implements OnInit, OnDestroy {
       this.pedido.set(detalle);
       this.idempotente.set(true);
       this.vista.set('exito');
+      this.limpiarCarritoFinalizado();
       if (this.guardada && this.sesion.sujeto) {
         if (this.guardada.cotizacion) this.guardar({ ...this.guardada, fase: 'enviado', id_pedido: detalle.id_pedido });
         else {
@@ -416,6 +464,7 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   async cotizar(revisarAnterior = false): Promise<void> {
     if (this.procesando()) return;
+    if (!revisarAnterior) this.verificarVigenciaCarrito();
     if (this.comprobandoReciente() && !revisarAnterior) {
       this.avisoReciente.set('Comprobando pedidos propios recientes antes de cotizar…');
       return;
@@ -498,6 +547,7 @@ export class TiendaPage implements OnInit, OnDestroy {
       this.idempotente.set(resultado.idempotente);
       this.guardar({ cotizacion, fase: 'enviado', observaciones: this.observaciones(), id_pedido: resultado.pedido.id_pedido });
       this.vista.set('exito');
+      this.limpiarCarritoFinalizado();
       // E1 ya confirmó el registro; si E3 todavía no responde, mantenemos únicamente el acuse real de E1.
       try { this.pedido.set(await this.pedidos.detalle(resultado.pedido.id_pedido)); }
       catch (error) {
@@ -590,6 +640,7 @@ export class TiendaPage implements OnInit, OnDestroy {
         this.pedido.set(detalle);
         this.idempotente.set(true);
         this.vista.set('exito');
+        this.limpiarCarritoFinalizado();
         return;
       }
       // E2 confirma que la lista propia está disponible; no se confunde otra compra de la lista con esta.
@@ -608,6 +659,7 @@ export class TiendaPage implements OnInit, OnDestroy {
       this.guardada = null;
       this.cotizacion.set(null);
       this.carrito.set([]);
+      this.limpiarCarritoFinalizado();
       this.verCatalogo();
     } catch { this.avisoCompra.set('No se pudo iniciar otra compra en esta sesión.'); }
   }
@@ -623,18 +675,53 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   // Actualiza precio y existencias de lo que ya está en el carrito.
-  private ajustarCarrito(datos: Producto[]): void {
+  private ajustarCarrito(datos: Producto[], completo: boolean): void {
     // Sin texto de búsqueda la respuesta es el catálogo completo: lo ausente ya no está activo.
-    const completo = this.texto === '';
-    this.carrito.set(
-      this.carrito()
-        .map((l) => {
-          const actual = datos.find((p) => p.id === l.producto.id);
-          const producto = actual ?? l.producto;
-          return { producto, cantidad: !actual && completo ? 0 : Math.min(l.cantidad, producto.stock) };
-        })
-        .filter((l) => l.cantidad > 0),
-    );
+    if (completo && !this.carritoRecuperado) {
+      this.carritoRecuperado = true;
+      const lectura = this.carritoLocal.leer(this.sesion.sujeto);
+      this.modificacionCarrito = lectura.modificado_en;
+      if (lectura.aviso) this.avisoCarrito.set(lectura.aviso);
+      const recuperado = this.carritoLocal.revalidar(lectura.lineas, datos);
+      const productos = new Map(datos.map((p) => [p.id, p]));
+      this.carrito.set(recuperado.lineas.flatMap((l) => {
+        const producto = productos.get(l.id_producto);
+        return producto ? [{ producto, cantidad: l.cantidad }] : [];
+      }));
+      if (recuperado.ajustadas) {
+        this.avisoCarrito.set('Se actualizó el carrito: productos agotados o retirados y cantidades sin stock se ajustaron. Revisa precios y cantidades antes de cotizar.');
+        if (!this.carritoLocal.guardar(this.sesion.sujeto, recuperado.lineas, lectura.modificado_en ?? Date.now()))
+          this.avisoCarrito.set('Se ajustó el carrito, pero no se pudo guardar el cambio en este dispositivo.');
+      } else if (lectura.lineas.length) {
+        this.avisoCarrito.set('Carrito recuperado con precios y existencias actuales. Revisa el subtotal orientativo antes de cotizar.');
+      }
+      return;
+    }
+    if (completo && this.modificacionCarrito !== null) {
+      const lectura = this.carritoLocal.leer(this.sesion.sujeto);
+      if (lectura.modificado_en === null && lectura.aviso.includes('venció')) {
+        this.carrito.set([]);
+        this.modificacionCarrito = null;
+        this.avisoCarrito.set(lectura.aviso);
+        return;
+      }
+    }
+    const anteriores = this.carrito();
+    const productos = new Map(datos.map((p) => [p.id, p]));
+    const actualizadas = anteriores.flatMap((l) => {
+      const actual = productos.get(l.producto.id);
+      if (!actual && completo || actual && (!actual.disponible || !Number.isSafeInteger(actual.stock) || actual.stock < 1 ||
+          !Number.isFinite(actual.precio) || actual.precio < 0)) return [];
+      return [{ producto: actual ?? l.producto, cantidad: actual ? Math.min(l.cantidad, actual.stock) : l.cantidad }];
+    });
+    this.carrito.set(actualizadas);
+    if (completo && (actualizadas.length !== anteriores.length || actualizadas.some((l, i) =>
+      l.producto.id !== anteriores[i].producto.id || l.cantidad !== anteriores[i].cantidad))) {
+      this.avisoCarrito.set('Se actualizó el carrito: productos agotados o retirados y cantidades sin stock se ajustaron. Revisa precios y cantidades antes de cotizar.');
+      if (this.modificacionCarrito !== null && !this.carritoLocal.guardar(this.sesion.sujeto,
+          actualizadas.map((l) => ({ id_producto: l.producto.id, cantidad: l.cantidad })), this.modificacionCarrito))
+        this.avisoCarrito.set('Se ajustó el carrito, pero no se pudo guardar el cambio en este dispositivo.');
+    }
   }
 
   private fallar(mensaje: string): void {

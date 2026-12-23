@@ -12,6 +12,7 @@
       <p class="advertencia" role="status">Hay un pedido propio pendiente reciente ({{ reciente.codigo }}). Revisa si corresponde a esta compra antes de iniciar otra. Es un aviso, no una confirmación ni un bloqueo.</p>
     }
     @if (avisoReciente()) { <p class="advertencia" role="status">{{ avisoReciente() }}</p> }
+    @if (avisoCarrito()) { <p class="advertencia" role="status" aria-live="polite">{{ avisoCarrito() }}</p> }
 
     @if (vista() === 'catalogo') {
       <form (submit)="$event.preventDefault(); cargar(buscador.value)">
@@ -109,7 +110,8 @@
         <p>El carrito está vacío.</p>
       }
       @if (carrito().length) {
-        <p class="total">Unidades: {{ unidades() }} · Subtotal: USD {{ subtotal().toFixed(2) }}</p>
+        <p class="total">Unidades: {{ unidades() }} · Subtotal orientativo: USD {{ subtotal().toFixed(2) }}</p>
+        <p>Los precios y existencias se consultan de nuevo al cotizar. Agregar al carrito no reserva stock ni confirma una compra.</p>
         <button type="button" (click)="vaciar()">Vaciar carrito</button>
         <fieldset>
           <legend>Modalidad de entrega</legend>

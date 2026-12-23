@@ -5,6 +5,7 @@ import { PedidosService, PedidoError, type Cotizacion } from './pedidos.service'
 import { SesionService } from '../acceso/sesion.service';
 import { EstadoCompra } from './compra-estado';
 import { DireccionesService } from '../cuenta/direcciones.service';
+import { CarritoService } from './carrito.service';
 
 // DOBLES DECLARADOS de E17/E1 y sesión. Las pruebas NO comprueban una integración Backend real.
 const cotizacion = {
@@ -21,6 +22,7 @@ describe('TiendaPage · retiro y efectivo', () => {
   const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn() };
   const direccionesApi = { listar: vi.fn() };
   const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: true };
+  const producto = { id: 1, nombre: 'Producto reciente', categoria: 'Prueba', presentacion: 'Unidad', precio: 0.1, disponible: true, stock: 2, imagen: '' };
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
@@ -50,6 +52,93 @@ describe('TiendaPage · retiro y efectivo', () => {
     fixture.detectChanges();
     return { fixture, pagina };
   }
+
+  it('recupera con precio y stock actuales del catálogo completo, avisa y persiste sin renovar la fecha', async () => {
+    const local = TestBed.inject(CarritoService);
+    const fecha = Date.now() - 60_000;
+    local.guardar('1', [{ id_producto: 1, cantidad: 5 }, { id_producto: 2, cantidad: 1 }], fecha);
+    vi.mocked(globalThis.fetch).mockResolvedValue(new Response(JSON.stringify({ datos: [producto] }), { status: 200 }));
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    expect(pagina.carrito()).toEqual([{ producto, cantidad: 2 }]);
+    expect(pagina.subtotal()).toBe(0.2);
+    expect(pagina.avisoCarrito()).toContain('ajustaron');
+    expect(local.leer('1')).toEqual({ lineas: [{ id_producto: 1, cantidad: 2 }], modificado_en: fecha, aviso: '' });
+    pagina.vista.set('carrito');
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Subtotal orientativo: USD 0.20');
+  });
+
+  it('una búsqueda parcial no retira productos ausentes; una carga completa sí los retira', async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(async () => new Response(JSON.stringify({ datos: [] }), { status: 200 }));
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    pagina.cambiar(producto, 1);
+    expect(TestBed.inject(CarritoService).leer('1').lineas).toEqual([{ id_producto: 1, cantidad: 1 }]);
+    await pagina.cargar('sin coincidencias');
+    expect(pagina.carrito()).toHaveLength(1);
+    await pagina.cargar('');
+    expect(pagina.carrito()).toEqual([]);
+    expect(TestBed.inject(CarritoService).leer('1').lineas).toEqual([]);
+    expect(pagina.avisoCarrito()).toContain('ajustaron');
+  });
+
+  it('con la página abierta descarta líneas al cumplirse 24 horas antes de cotizar o renovar el carrito', async () => {
+    const local = TestBed.inject(CarritoService);
+    const inicio = Date.now() - 24 * 60 * 60 * 1000 + 1_000;
+    local.guardar('1', [{ id_producto: 1, cantidad: 2 }], inicio);
+    vi.mocked(globalThis.fetch).mockResolvedValue(new Response(JSON.stringify({ datos: [producto] }), { status: 200 }));
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    expect(pagina.carrito()).toHaveLength(1);
+    vi.spyOn(Date, 'now').mockReturnValue(inicio + 24 * 60 * 60 * 1000);
+    await pagina.cotizar();
+    expect(servicio.cotizar).not.toHaveBeenCalled();
+    expect(pagina.carrito()).toEqual([]);
+    expect(local.leer('1').lineas).toEqual([]);
+    pagina.cambiar(producto, 1);
+    expect(local.leer('1').lineas).toEqual([{ id_producto: 1, cantidad: 1 }]);
+  });
+
+  it('E1 confirmado limpia el carrito; un resultado incierto conserva las líneas y la cotización en memoria', async () => {
+    const { pagina } = await abrir();
+    const local = TestBed.inject(CarritoService);
+    local.guardar('1', [{ id_producto: 1, cantidad: 1 }]);
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(0, 'sin_conexion'));
+    await pagina.registrar();
+    expect(pagina.vista()).toBe('incierto');
+    expect(local.leer('1').lineas).toEqual([{ id_producto: 1, cantidad: 1 }]);
+    expect(pagina.guardada?.fase).toBe('resultado_desconocido');
+    servicio.cotizar.mockResolvedValueOnce({ cotizacion: { ...cotizacion, identidad_compra: 'heredada' } });
+    await pagina.resolverCompra();
+    pagina.continuar('retiro'); pagina.continuar('pago'); pagina.continuar('revision');
+    await pagina.registrar();
+    expect(pagina.vista()).toBe('exito');
+    expect(local.leer('1').lineas).toEqual([]);
+    expect(pagina.carrito()).toEqual([]);
+  });
+
+  it('cierre de sesión retira del dispositivo solo el carrito del titular', async () => {
+    vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    const local = TestBed.inject(CarritoService);
+    local.guardar('2', [{ id_producto: 2, cantidad: 1 }]);
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    pagina.cambiar(producto, 1);
+    await pagina.cerrarSesion();
+    expect(sesion.cerrar).toHaveBeenCalledOnce();
+    expect(local.leer('1').lineas).toEqual([]);
+    expect(local.leer('2').lineas).toEqual([{ id_producto: 2, cantidad: 1 }]);
+  });
 
   it('cotiza y presenta retiro/efectivo sin mostrar precio inventado ni confirmación ficticia', async () => {
     const { fixture, pagina } = await abrir();

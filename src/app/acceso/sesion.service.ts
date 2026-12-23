@@ -1,6 +1,7 @@
 import { inject, Injectable } from '@angular/core';
 import { apiUrl } from '../demo/api-base';
 import { EstadoCompra } from '../demo/compra-estado';
+import { CarritoService } from '../demo/carrito.service';
 
 export class AccesoError extends Error {
   constructor(readonly estado: number, readonly codigo: string) {
@@ -26,6 +27,7 @@ export class SesionService {
   private token: string | null = null;
   private generacion = 0;
   private readonly compra = inject(EstadoCompra);
+  private readonly carrito = inject(CarritoService);
   private titularVerificado: string | null = null;
   private avisoCambioContrasena = false;
 
@@ -67,6 +69,7 @@ export class SesionService {
   invalidar(): void {
     // Único punto de salida forzada: perfil/guard y cualquier 401 de pedidos pasan por aquí.
     // La identidad procede del último perfil verificado, nunca del JWT ya descartado.
+    this.carrito.limpiar(this.titularVerificado ?? this.sujeto);
     try {
       if (this.titularVerificado) this.compra.reducirEnMemoria(this.titularVerificado);
     } finally {
