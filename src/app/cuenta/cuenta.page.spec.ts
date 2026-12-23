@@ -6,6 +6,7 @@ import { AccesoPage } from '../acceso/acceso.page';
 import { SesionService } from '../acceso/sesion.service';
 import { routes } from '../app.routes';
 import { DireccionesService } from './direcciones.service';
+import { CARGAR_LEAFLET } from '../mapa/mapa-punto.component';
 
 describe('CuentaPage', () => {
   const perfil = { id_usuario: '1', rol: 'Usuario' as const, nombre_completo: 'Ana', telefono: '0999999999', correo: 'ana@test.local' };
@@ -14,7 +15,7 @@ describe('CuentaPage', () => {
     direcciones.listar.mockReset().mockResolvedValue([]);
     TestBed.configureTestingModule({ providers: [provideRouter(routes), { provide: DireccionesService, useValue: direcciones }] });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
   it('registra /cuenta con el guard de Usuario', () => {
     const cuenta = routes.find((ruta) => ruta.path === 'cuenta');
@@ -217,5 +218,57 @@ describe('CuentaPage', () => {
       if (anterior) Object.defineProperty(navigator, 'geolocation', anterior);
       else Reflect.deleteProperty(navigator, 'geolocation');
     }
+  });
+
+  it('mantiene el mapa diferido y las coordenadas manuales antes de abrirlo', async () => {
+    const cargar = vi.fn(() => Promise.reject(new Error('no_disponible')));
+    TestBed.overrideProvider(CARGAR_LEAFLET, { useValue: cargar });
+    vi.spyOn(TestBed.inject(SesionService), 'consultarCuenta').mockResolvedValue(perfil);
+    const fixture = TestBed.createComponent(CuentaPage);
+    fixture.detectChanges();
+    await fixture.componentInstance.cargar();
+    fixture.detectChanges();
+    const html = fixture.nativeElement as HTMLElement;
+    expect(html.querySelector('#direccion-latitud')).not.toBeNull();
+    expect(html.querySelector('#direccion-longitud')).not.toBeNull();
+    expect(html.textContent).toContain('Mostrar mapa de Junín');
+    expect(cargar).not.toHaveBeenCalled();
+    fixture.componentInstance.mostrarMapa();
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.componentInstance.mapaFallido()).toBe(true));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.avisoCobertura()).toContain('no permite verificar visualmente');
+    expect(html.querySelector('#direccion-latitud')).not.toBeNull();
+    expect(html.textContent).toContain('Usar mi ubicación actual');
+  });
+
+  it('anti-rebote E15 consulta solo el último punto y muestra fuera sin impedir guardar', async () => {
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    direcciones.cobertura.mockReset().mockResolvedValue(false);
+    vi.useFakeTimers();
+    pagina.marcarPunto({ latitud: '-0.93000000', longitud: '-80.21000000' });
+    pagina.marcarPunto({ latitud: '-0.93440000', longitud: '-80.21280000' });
+    expect(pagina.formularioDireccion.controls.latitud.value).toBe('-0.93440000');
+    await vi.advanceTimersByTimeAsync(400);
+    expect(direcciones.cobertura).toHaveBeenCalledOnce();
+    expect(direcciones.cobertura).toHaveBeenCalledWith('-0.93440000', '-80.21280000');
+    expect(pagina.avisoCobertura()).toContain('fuera de la cobertura');
+    pagina.formularioDireccion.controls.direccion.setValue('Calle Central');
+    direcciones.guardar.mockResolvedValue({ id_direccion: '2', direccion: 'Calle Central', referencia: null, latitud: '-0.93440000', longitud: '-80.21280000', principal: true });
+    await pagina.guardarDireccion();
+    expect(direcciones.guardar).toHaveBeenCalledWith(expect.objectContaining({ latitud: '-0.93440000', longitud: '-80.21280000' }), undefined);
+  });
+
+  it('al editar o guardar cancela E15 pendiente; un fallo deja constancia de cobertura no verificada', async () => {
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    direcciones.cobertura.mockReset().mockRejectedValue(new Error('red'));
+    vi.useFakeTimers();
+    pagina.marcarPunto({ latitud: '-0.93000000', longitud: '-80.21000000' });
+    pagina.nuevaDireccion();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(direcciones.cobertura).not.toHaveBeenCalled();
+    pagina.marcarPunto({ latitud: '-0.93000000', longitud: '-80.21000000' });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(pagina.avisoCobertura()).toContain('No se pudo verificar la cobertura');
   });
 });

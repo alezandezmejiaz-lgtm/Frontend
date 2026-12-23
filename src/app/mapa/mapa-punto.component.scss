@@ -1,0 +1,8 @@
+.mapa-punto{margin:var(--cc-space-4) 0;color:var(--cc-text)}
+.mapa-punto__superficie{height:300px;min-height:260px;width:100%;border:1px solid var(--cc-control-border);border-radius:var(--cc-radius-sm);background:var(--cc-inactive-bg);z-index:0}
+.mapa-punto__superficie:focus-visible,.mapa-punto button:focus-visible{outline:var(--cc-focus);outline-offset:3px}
+.mapa-punto__atribucion{font-size:.875rem;color:var(--cc-text-secondary);margin:var(--cc-space-2) 0}
+.mapa-punto__marcador{width:28px;height:28px;border-radius:50%;background:var(--cc-brand-red);border:2px solid #fff;box-shadow:0 2px 6px #16253a80}
+.mapa-punto__marcador span{display:block;width:9px;height:9px;border-radius:50%;background:#fff;margin:8px}
+.mapa-punto .leaflet-control-attribution{font-size:12px}
+@media(max-width:600px){.mapa-punto__superficie{height:260px}}

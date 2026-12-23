@@ -4,6 +4,7 @@ import { Router, RouterLink } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 import { AccesoError, SesionService, type PerfilCuenta } from '../acceso/sesion.service';
 import { DireccionError, DireccionesService, type Direccion, type DatosDireccion } from './direcciones.service';
+import { MapaPuntoComponent, type PuntoMapa } from '../mapa/mapa-punto.component';
 
 type CampoPerfil = 'nombre_completo' | 'telefono';
 type CampoContrasena = 'contrasena_actual' | 'contrasena_nueva' | 'confirmacion';
@@ -19,7 +20,7 @@ const coordenadaValida = (valor: string, maximo: number): boolean =>
 @Component({
   selector: 'app-cuenta',
   standalone: true,
-  imports: [IonContent, RouterLink, ReactiveFormsModule],
+  imports: [IonContent, RouterLink, ReactiveFormsModule, MapaPuntoComponent],
   templateUrl: './cuenta.page.html',
   styleUrls: ['./cuenta.page.scss'],
 })
@@ -28,6 +29,8 @@ export class CuentaPage implements OnInit, OnDestroy {
   private readonly router = inject(Router);
   private readonly direccionesApi = inject(DireccionesService);
   private solicitudUbicacion = 0;
+  private solicitudCobertura = 0;
+  private temporizadorCobertura?: ReturnType<typeof setTimeout>;
   readonly cargando = signal(true);
   readonly procesando = signal(false);
   readonly avisoPerfil = signal<string | null>(null);
@@ -43,6 +46,8 @@ export class CuentaPage implements OnInit, OnDestroy {
   readonly avisoDirecciones = signal('');
   readonly avisoUbicacion = signal('');
   readonly avisoCobertura = signal('');
+  readonly mapaVisible = signal(false);
+  readonly mapaFallido = signal(false);
   readonly idEnEdicion = signal<string | number | null>(null);
   readonly idPorEliminar = signal<string | number | null>(null);
   readonly direccionEnviada = signal(false);
@@ -73,6 +78,7 @@ export class CuentaPage implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.solicitudUbicacion++;
+    this.cancelarCobertura();
     this.formularioPerfil.reset();
     this.formularioContrasena.reset();
     this.formularioDireccion.reset();
@@ -112,6 +118,9 @@ export class CuentaPage implements OnInit, OnDestroy {
 
   editarDireccion(direccion: Direccion): void {
     if (this.guardandoDireccion() || this.localizando()) return;
+    this.cancelarCobertura();
+    this.mapaVisible.set(false);
+    this.mapaFallido.set(false);
     this.idEnEdicion.set(direccion.id_direccion);
     this.formularioDireccion.setValue({
       direccion: direccion.direccion, referencia: direccion.referencia ?? '', latitud: direccion.latitud ?? '',
@@ -124,6 +133,9 @@ export class CuentaPage implements OnInit, OnDestroy {
 
   nuevaDireccion(): void {
     if (this.guardandoDireccion() || this.localizando()) return;
+    this.cancelarCobertura();
+    this.mapaVisible.set(false);
+    this.mapaFallido.set(false);
     this.idEnEdicion.set(null);
     this.formularioDireccion.reset();
     this.avisoUbicacion.set('');
@@ -141,6 +153,64 @@ export class CuentaPage implements OnInit, OnDestroy {
     }
     if (control.invalid) return 'Escriba un texto válido de hasta 255 caracteres.';
     return null;
+  }
+
+  mostrarMapa(): void {
+    if (this.guardandoDireccion() || this.localizando()) return;
+    this.mapaFallido.set(false);
+    this.mapaVisible.set(true);
+  }
+
+  mapaNoDisponible(mensaje: string): void {
+    this.mapaFallido.set(true);
+    this.avisoUbicacion.set(mensaje);
+    this.avisoCobertura.set('El mapa no permite verificar visualmente la ubicación. Puede escribir coordenadas; el Backend decidirá si admite domicilio.');
+  }
+
+  marcarPunto(punto: PuntoMapa): void {
+    if (this.guardandoDireccion()) return;
+    this.formularioDireccion.patchValue(punto);
+    this.formularioDireccion.controls.latitud.markAsTouched();
+    this.formularioDireccion.controls.longitud.markAsTouched();
+    this.avisoUbicacion.set(`Punto elegido: latitud ${punto.latitud}, longitud ${punto.longitud}.`);
+    this.programarCobertura();
+  }
+
+  coordenadasManuales(): void {
+    this.programarCobertura();
+  }
+
+  private cancelarCobertura(): number {
+    if (this.temporizadorCobertura) clearTimeout(this.temporizadorCobertura);
+    this.temporizadorCobertura = undefined;
+    return ++this.solicitudCobertura;
+  }
+
+  private programarCobertura(): void {
+    const solicitud = this.cancelarCobertura();
+    const latitud = this.formularioDireccion.controls.latitud.value;
+    const longitud = this.formularioDireccion.controls.longitud.value;
+    if (!coordenadaValida(latitud, 90) || !coordenadaValida(longitud, 180)) {
+      this.avisoCobertura.set(latitud || longitud ? 'Indique latitud y longitud válidas para consultar la cobertura.' : '');
+      return;
+    }
+    this.avisoCobertura.set('Comprobando la cobertura de domicilio…');
+    this.temporizadorCobertura = setTimeout(async () => {
+      this.temporizadorCobertura = undefined;
+      try {
+        const dentro = await this.direccionesApi.cobertura(latitud, longitud);
+        if (solicitud !== this.solicitudCobertura) return;
+        this.avisoCobertura.set(dentro
+          ? 'El punto está dentro de la cobertura informativa de Junín. El Backend volverá a comprobarlo al pedir domicilio.'
+          : 'El punto está fuera de la cobertura de domicilio. Puede guardar la dirección, pero no sirve para pedir domicilio.');
+      } catch (error) {
+        if (solicitud !== this.solicitudCobertura) return;
+        this.avisoCobertura.set(error instanceof DireccionError && error.codigo === 'sesion_reemplazada'
+          ? 'La sesión cambió. Vuelva a consultar la cobertura.'
+          : 'No se pudo verificar la cobertura. Puede guardar la dirección; el Backend decidirá si admite domicilio.');
+        if (error instanceof DireccionError && error.estado === 401) await this.router.navigateByUrl('/acceso');
+      }
+    }, 350);
   }
 
   usarMiUbicacion(): void {
@@ -164,6 +234,7 @@ export class CuentaPage implements OnInit, OnDestroy {
           }
           this.formularioDireccion.patchValue({ latitud: coords.latitude.toFixed(8), longitud: coords.longitude.toFixed(8) });
           this.avisoUbicacion.set('Ubicación obtenida. Compruebe el punto antes de guardar.');
+          this.programarCobertura();
         },
         (error) => {
           if (solicitud !== this.solicitudUbicacion) return;
@@ -182,6 +253,7 @@ export class CuentaPage implements OnInit, OnDestroy {
 
   async guardarDireccion(): Promise<void> {
     if (this.guardandoDireccion() || this.cargandoDirecciones() || this.localizando()) return;
+    this.cancelarCobertura();
     this.direccionEnviada.set(true);
     this.formularioDireccion.markAllAsTouched();
     this.avisoDirecciones.set('');
@@ -241,6 +313,7 @@ export class CuentaPage implements OnInit, OnDestroy {
       await this.direccionesApi.eliminar(id);
       this.idPorEliminar.set(null);
       if (this.idEnEdicion() === id) {
+        this.cancelarCobertura();
         this.idEnEdicion.set(null);
         this.formularioDireccion.reset();
         this.direccionEnviada.set(false);

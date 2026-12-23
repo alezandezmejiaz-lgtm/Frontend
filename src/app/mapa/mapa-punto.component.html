@@ -1,0 +1,10 @@
+<div class="mapa-punto">
+  <p id="mapa-instrucciones">Toque el mapa o arrastre el marcador para ubicar la entrega. También puede escribir latitud y longitud en los campos siguientes.</p>
+  @if (!falloMapa()) {
+    <div #superficie class="mapa-punto__superficie" role="group" aria-label="Mapa interactivo para elegir el punto de entrega" aria-describedby="mapa-instrucciones"></div>
+    @if (cargando()) { <p role="status">Cargando mapa…</p> }
+    <button type="button" [disabled]="cargando() || localizando()" (click)="usarMiUbicacion()">{{ localizando() ? 'Buscando ubicación…' : 'Usar mi ubicación' }}</button>
+  }
+  @if (avisoMapa()) { <p role="status">{{ avisoMapa() }}</p> }
+  <p class="mapa-punto__atribucion">© OpenStreetMap contributors</p>
+</div>

@@ -73,16 +73,23 @@
             @if (errorDireccion('referencia'); as error) { <p id="error-direccion-referencia" role="alert" class="error">{{ error }}</p> }
           </div>
           <p>Ubicación: autorice el acceso solo si desea usar su posición actual. También puede introducir ambas coordenadas manualmente.</p>
-          <button type="button" [disabled]="localizando() || guardandoDireccion()" (click)="usarMiUbicacion()">{{ localizando() ? 'Buscando ubicación…' : 'Usar mi ubicación actual' }}</button>
+          @if (!mapaVisible()) {
+            <button type="button" [disabled]="guardandoDireccion()" (click)="mostrarMapa()">Mostrar mapa de Junín para elegir el punto</button>
+          } @else {
+            <app-mapa-punto [latitud]="formularioDireccion.controls.latitud.value" [longitud]="formularioDireccion.controls.longitud.value" (puntoSeleccionado)="marcarPunto($event)" (fallo)="mapaNoDisponible($event)" />
+          }
+          @if (!mapaVisible() || mapaFallido()) {
+            <button type="button" [disabled]="localizando() || guardandoDireccion()" (click)="usarMiUbicacion()">{{ localizando() ? 'Buscando ubicación…' : 'Usar mi ubicación actual' }}</button>
+          }
           @if (avisoUbicacion()) { <p role="status">{{ avisoUbicacion() }}</p> }
           <div class="campo">
             <label for="direccion-latitud">Latitud (alternativa manual)</label>
-            <input id="direccion-latitud" type="text" inputmode="decimal" formControlName="latitud" [attr.aria-invalid]="!!errorDireccion('latitud')" [attr.aria-describedby]="errorDireccion('latitud') ? 'error-direccion-latitud' : null" />
+            <input id="direccion-latitud" type="text" inputmode="decimal" formControlName="latitud" (input)="coordenadasManuales()" [attr.aria-invalid]="!!errorDireccion('latitud')" [attr.aria-describedby]="errorDireccion('latitud') ? 'error-direccion-latitud' : null" />
             @if (errorDireccion('latitud'); as error) { <p id="error-direccion-latitud" role="alert" class="error">{{ error }}</p> }
           </div>
           <div class="campo">
             <label for="direccion-longitud">Longitud (alternativa manual)</label>
-            <input id="direccion-longitud" type="text" inputmode="decimal" formControlName="longitud" [attr.aria-invalid]="!!errorDireccion('longitud')" [attr.aria-describedby]="errorDireccion('longitud') ? 'error-direccion-longitud' : null" />
+            <input id="direccion-longitud" type="text" inputmode="decimal" formControlName="longitud" (input)="coordenadasManuales()" [attr.aria-invalid]="!!errorDireccion('longitud')" [attr.aria-describedby]="errorDireccion('longitud') ? 'error-direccion-longitud' : null" />
             @if (errorDireccion('longitud'); as error) { <p id="error-direccion-longitud" role="alert" class="error">{{ error }}</p> }
           </div>
           <label class="principal"><input type="checkbox" formControlName="principal" /> Usar como dirección principal</label>
