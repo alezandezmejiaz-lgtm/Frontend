@@ -19,10 +19,14 @@ const pedido = { id_pedido: '1', codigo: 'PED-PRUEBA', estado: 'pendiente', tota
 
 describe('TiendaPage · retiro y efectivo', () => {
   const sesion = { credencial: 'jwt-doble', sujeto: '1', cerrar: vi.fn().mockResolvedValue(undefined) };
-  const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn() };
+  const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn(), cancelar: vi.fn() };
   const direccionesApi = { listar: vi.fn() };
   const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: true };
   const producto = { id: 1, nombre: 'Producto reciente', categoria: 'Prueba', presentacion: 'Unidad', precio: 0.1, disponible: true, stock: 2, imagen: '' };
+  const detallePropio = { ...pedido, modalidad_entrega: 'retiro', subtotal: '12.50', costo_entrega: '0.00', observaciones: null,
+    detalles: [{ id_producto: '1', nombre: 'Producto ficticio', cantidad: 1, precio_unitario: '12.50', subtotal: '12.50' }],
+    pago: { metodo: 'efectivo', estado: 'pendiente', monto: '12.50' },
+    historial: [{ estado_anterior: null, estado_nuevo: 'pendiente', fecha_cambio: pedido.fecha_pedido }] };
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
@@ -33,6 +37,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     sesion.cerrar.mockClear();
     servicio.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
     servicio.detalle.mockReset().mockResolvedValue({ ...pedido, pago: { metodo: 'efectivo', estado: 'pendiente', monto: '12.50' } });
+    servicio.cancelar.mockReset().mockResolvedValue({ pedido: { ...pedido, estado: 'cancelado' }, idempotente: false });
     direccionesApi.listar.mockReset().mockResolvedValue([direccion]);
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ datos: [] }), { status: 200 }));
     TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }] });
@@ -52,6 +57,125 @@ describe('TiendaPage · retiro y efectivo', () => {
     fixture.detectChanges();
     return { fixture, pagina };
   }
+
+  async function seguimiento() {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    pagina.verSeguimiento();
+    await vi.waitFor(() => expect(pagina.cargandoPedidos()).toBe(false));
+    fixture.detectChanges();
+    return { fixture, pagina };
+  }
+
+  it('lista y pagina pedidos propios con filtros E2, fecha Ecuador y etiqueta preparado sin séptimo estado', async () => {
+    const { fixture, pagina } = await seguimiento();
+    servicio.listar.mockClear().mockResolvedValue({ datos: [{ ...pedido, estado: 'preparado' }], paginacion: { pagina: 1, limite: 20, total: 21 } });
+    pagina.filtroEstado.set('preparado');
+    pagina.filtroDesde.set('2026-12-01');
+    pagina.filtroHasta.set('2026-12-23');
+    await pagina.cargarSeguimiento(1);
+    fixture.detectChanges();
+    expect(servicio.listar).toHaveBeenCalledWith({ estado: 'preparado', desde: '2026-12-01', hasta: '2026-12-23', pagina: 1 });
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Listo para retirar o entregar');
+    await pagina.cargarSeguimiento(2);
+    expect(servicio.listar).toHaveBeenLastCalledWith(expect.objectContaining({ pagina: 2 }));
+    pagina.filtroDesde.set('2026-12-24');
+    const llamadas = servicio.listar.mock.calls.length;
+    await pagina.cargarSeguimiento(1);
+    expect(servicio.listar).toHaveBeenCalledTimes(llamadas);
+    expect(pagina.avisoPedidos()).toContain('no puede ser posterior');
+    expect(pagina.listaPedidos()).toEqual([]);
+    pagina.filtroDesde.set('2026-12-01');
+    servicio.listar.mockRejectedValueOnce(new PedidoError(400, 'entrada_invalida'));
+    await pagina.cargarSeguimiento(1);
+    expect(pagina.avisoPedidos()).toContain('no está disponible en el servidor');
+    expect(pagina.listaPedidos()).toEqual([]);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('PED-PRUEBA');
+  });
+
+  it('detalle muestra historial y pago; cancelar solo se ofrece con estado y pago pendientes y exige confirmación', async () => {
+    const { fixture, pagina } = await seguimiento();
+    servicio.detalle.mockResolvedValueOnce({ ...detallePropio, estado: 'preparado', historial: [{ ...detallePropio.historial[0], estado_nuevo: 'preparado' }] })
+      .mockResolvedValueOnce({ ...detallePropio, pago: { ...detallePropio.pago, estado: 'confirmado' } })
+      .mockResolvedValueOnce(detallePropio);
+    await pagina.abrirDetalle('1');
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Historial de estados');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Listo para retirar o entregar');
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('Sí, cancelar pedido');
+    await pagina.abrirDetalle('1');
+    pagina.solicitarCancelacion();
+    expect(pagina.confirmarCancelacion()).toBe(false);
+    await pagina.abrirDetalle('1');
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Producto ficticio');
+    await pagina.cancelarPedido();
+    expect(servicio.cancelar).not.toHaveBeenCalled();
+    pagina.solicitarCancelacion();
+    fixture.detectChanges();
+    expect(pagina.confirmarCancelacion()).toBe(true);
+    pagina.descartarCancelacion();
+    await pagina.cancelarPedido();
+    expect(servicio.cancelar).not.toHaveBeenCalled();
+  });
+
+  it('confirma cancelación, usa el acuse idempotente y vuelve a pedir E3 para mostrar estado e historial reales', async () => {
+    const { fixture, pagina } = await seguimiento();
+    servicio.detalle.mockResolvedValueOnce(detallePropio).mockResolvedValueOnce({ ...detallePropio, estado: 'cancelado',
+      historial: [...detallePropio.historial, { estado_anterior: 'pendiente', estado_nuevo: 'cancelado', fecha_cambio: pedido.fecha_pedido }] });
+    servicio.cancelar.mockResolvedValueOnce({ pedido: { ...pedido, estado: 'cancelado' }, idempotente: true });
+    await pagina.abrirDetalle('1');
+    pagina.solicitarCancelacion();
+    await pagina.cancelarPedido();
+    fixture.detectChanges();
+    expect(servicio.cancelar).toHaveBeenCalledOnce();
+    expect(servicio.cancelar).toHaveBeenCalledWith('1');
+    expect(servicio.detalle).toHaveBeenCalledTimes(2);
+    expect(pagina.avisoCancelacion()).toContain('ya estaba cancelado');
+    expect(pagina.detallePedido()?.estado).toBe('cancelado');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Cancelado');
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('Sí, cancelar pedido');
+  });
+
+  it('404 oculta si existe pedido ajeno; 409 y 503 no reenvían cancelación y permiten consultar de nuevo', async () => {
+    const { pagina } = await seguimiento();
+    servicio.detalle.mockRejectedValueOnce(new PedidoError(404, 'no_encontrado'));
+    await pagina.abrirDetalle('8');
+    expect(pagina.avisoDetalle()).toBe('No se encontró el pedido solicitado.');
+    expect(pagina.detallePedido()).toBeNull();
+    for (const error of [new PedidoError(409, 'transicion_no_permitida'), new PedidoError(409, 'estado_cambiado'), new PedidoError(503, 'conflicto_concurrencia')]) {
+      servicio.detalle.mockResolvedValueOnce(detallePropio);
+      await pagina.abrirDetalle('1');
+      pagina.solicitarCancelacion();
+      servicio.cancelar.mockRejectedValueOnce(error);
+      await pagina.cancelarPedido();
+      expect(pagina.detallePedido()).toBeNull();
+      expect(pagina.confirmarCancelacion()).toBe(false);
+    }
+    expect(servicio.cancelar).toHaveBeenCalledTimes(3);
+    expect(pagina.avisoCancelacion()).toContain('Consulte el pedido antes de volver a intentarlo');
+  });
+
+  it('401 borra datos y remite a acceso; respuestas E3 anteriores no pueden sobrescribir un detalle nuevo', async () => {
+    const navegar = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    const { pagina } = await seguimiento();
+    let devolver!: (valor: typeof detallePropio) => void;
+    servicio.detalle.mockReturnValueOnce(new Promise((resolve) => { devolver = resolve; }))
+      .mockResolvedValueOnce({ ...detallePropio, id_pedido: '2', codigo: 'PED-OTRO-PROPIO' });
+    const anterior = pagina.abrirDetalle('1');
+    await pagina.abrirDetalle('2');
+    devolver(detallePropio);
+    await anterior;
+    expect(pagina.detallePedido()?.id_pedido).toBe('2');
+    servicio.detalle.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
+    await pagina.abrirDetalle('1');
+    expect(pagina.listaPedidos()).toEqual([]);
+    expect(pagina.detallePedido()).toBeNull();
+    expect(navegar).toHaveBeenCalledWith('/acceso');
+  });
 
   it('recupera con precio y stock actuales del catálogo completo, avisa y persiste sin renovar la fecha', async () => {
     const local = TestBed.inject(CarritoService);

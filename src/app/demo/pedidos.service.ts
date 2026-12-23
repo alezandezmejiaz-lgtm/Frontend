@@ -46,6 +46,8 @@ export interface PedidoDetalle extends Pedido {
 }
 export interface ListaPedidos { datos: Pedido[]; paginacion: { pagina: number; limite: number; total: number }; }
 export interface ResultadoPedido { pedido: Pedido; idempotente: boolean; }
+export type EstadoPedido = 'pendiente' | 'confirmado' | 'en_preparacion' | 'preparado' | 'entregado' | 'cancelado';
+export interface FiltrosPedidos { estado?: EstadoPedido; desde?: string; hasta?: string; pagina?: number; }
 export interface PedidoExistente { id_pedido: string; codigo: string; estado: string; total: string; fecha_pedido: string; }
 export type ResultadoCotizacion = { cotizacion: Cotizacion } | { pedido_existente: PedidoExistente };
 
@@ -71,6 +73,9 @@ const objeto = (valor: unknown): valor is RespuestaApi => !!valor && typeof valo
 const pedidoValido = (valor: unknown): valor is Pedido =>
   objeto(valor) && typeof valor.id_pedido === 'string' && typeof valor.codigo === 'string' &&
   typeof valor.estado === 'string' && importe(valor.total) && typeof valor.fecha_pedido === 'string';
+const fechaValida = (valor: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(valor) &&
+  valor.slice(0, 4) !== '0000' && Number.isFinite(Date.parse(`${valor}T00:00:00Z`)) &&
+  new Date(`${valor}T00:00:00Z`).toISOString().slice(0, 10) === valor;
 
 @Injectable({ providedIn: 'root' })
 export class PedidosService {
@@ -152,8 +157,18 @@ export class PedidosService {
   }
 
   /** E2: consulta propia; Backend filtra por titular, limita a 20 por defecto y ordena por fecha. */
-  async listar(): Promise<ListaPedidos> {
-    const { datos } = await this.solicitar('pedidos');
+  async listar(filtros: FiltrosPedidos = {}): Promise<ListaPedidos> {
+    if (filtros.estado !== undefined && !(['pendiente', 'confirmado', 'en_preparacion', 'preparado', 'entregado', 'cancelado'] as string[]).includes(filtros.estado) ||
+        filtros.desde !== undefined && !fechaValida(filtros.desde) || filtros.hasta !== undefined && !fechaValida(filtros.hasta) ||
+        filtros.desde && filtros.hasta && filtros.desde > filtros.hasta ||
+        filtros.pagina !== undefined && (!Number.isSafeInteger(filtros.pagina) || filtros.pagina < 1 || filtros.pagina > 100000))
+      throw new PedidoError(400, 'entrada_invalida');
+    const parametros = new URLSearchParams();
+    if (filtros.estado) parametros.set('estado', filtros.estado);
+    if (filtros.desde) parametros.set('desde', filtros.desde);
+    if (filtros.hasta) parametros.set('hasta', filtros.hasta);
+    if (filtros.pagina) parametros.set('pagina', String(filtros.pagina));
+    const { datos } = await this.solicitar(`pedidos${parametros.size ? `?${parametros}` : ''}`);
     if (!objeto(datos) || !Array.isArray(datos.datos) || !datos.datos.every(pedidoValido) ||
         !objeto(datos.paginacion) || typeof datos.paginacion['pagina'] !== 'number' ||
         typeof datos.paginacion['limite'] !== 'number' || typeof datos.paginacion['total'] !== 'number') {
@@ -174,5 +189,18 @@ export class PedidosService {
       throw new PedidoError(503, 'respuesta_invalida');
     }
     return datos.pedido as unknown as PedidoDetalle;
+  }
+
+  async cancelar(id: string, motivo?: string): Promise<ResultadoPedido> {
+    if (!/^[1-9]\d{0,18}$/.test(id) || motivo !== undefined &&
+        (!motivo.trim() || [...motivo].length > 255 || /[\p{Cc}]/u.test(motivo)))
+      throw new PedidoError(400, 'entrada_invalida');
+    const { datos } = await this.solicitar(`pedidos/${id}/cancelacion`, {
+      method: 'POST', ...(motivo === undefined ? {} : { body: JSON.stringify({ motivo: motivo.trim() }) }),
+    });
+    if (!objeto(datos) || !pedidoValido(datos.pedido) || datos.pedido.id_pedido !== id ||
+        datos.pedido.estado !== 'cancelado' || typeof datos.idempotente !== 'boolean')
+      throw new PedidoError(503, 'respuesta_invalida');
+    return { pedido: datos.pedido, idempotente: datos.idempotente };
   }
 }

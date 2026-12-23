@@ -3,7 +3,7 @@ import { Router } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 import { SesionService } from '../acceso/sesion.service';
 import { EstadoCompra, type CompraGuardada } from './compra-estado';
-import { PedidosService, PedidoError, type Cotizacion, type Pedido, type ResultadoCotizacion } from './pedidos.service';
+import { PedidosService, PedidoError, type Cotizacion, type Pedido, type PedidoDetalle, type EstadoPedido, type ResultadoCotizacion } from './pedidos.service';
 import { apiUrl, imagenBackendUrl } from './api-base';
 import { DireccionError, DireccionesService, type Direccion } from '../cuenta/direcciones.service';
 import { CarritoService } from './carrito.service';
@@ -37,12 +37,14 @@ export class TiendaPage implements OnInit, OnDestroy {
   private readonly botonCancelarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonCancelarCierre');
   private readonly botonConfirmarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonConfirmarCierre');
   private readonly botonCerrarSesion = viewChild<ElementRef<HTMLButtonElement>>('botonCerrarSesion');
+  private readonly botonConfirmarCancelacion = viewChild<ElementRef<HTMLButtonElement>>('botonConfirmarCancelacion');
+  private readonly botonSolicitarCancelacion = viewChild<ElementRef<HTMLButtonElement>>('botonSolicitarCancelacion');
   private origenCierre: HTMLElement | null = null;
   readonly estado = signal<'cargando' | 'listo' | 'error'>('cargando');
   readonly mensaje = signal('');
   readonly productos = signal<Producto[]>([]);
   readonly categoria = signal('Todas');
-  readonly vista = signal<'catalogo' | 'carrito' | 'resumen' | 'retiro' | 'domicilio' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
+  readonly vista = signal<'catalogo' | 'carrito' | 'seguimiento' | 'resumen' | 'retiro' | 'domicilio' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
   readonly cotizacion = signal<Cotizacion | null>(null);
   readonly pedido = signal<Pedido | null>(null);
   readonly idempotente = signal(false);
@@ -60,6 +62,19 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly confirmarCierre = signal(false);
   readonly pedidoReciente = signal<Pedido | null>(null);
   readonly avisoReciente = signal('');
+  readonly filtroEstado = signal<EstadoPedido | ''>('');
+  readonly filtroDesde = signal('');
+  readonly filtroHasta = signal('');
+  readonly listaPedidos = signal<Pedido[]>([]);
+  readonly paginaPedidos = signal({ pagina: 1, limite: 20, total: 0 });
+  readonly cargandoPedidos = signal(false);
+  readonly avisoPedidos = signal('');
+  readonly detallePedido = signal<PedidoDetalle | null>(null);
+  readonly cargandoDetalle = signal(false);
+  readonly avisoDetalle = signal('');
+  readonly confirmarCancelacion = signal(false);
+  readonly cancelandoPedido = signal(false);
+  readonly avisoCancelacion = signal('');
   readonly comprobandoReciente = signal(false);
   readonly vigencia = computed(() => {
     const segundos = this.segundos();
@@ -96,6 +111,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   private sujetoCompra: string | null = null;
   private carritoRecuperado = false;
   private modificacionCarrito: number | null = null;
+  private consultaPedidos = 0;
+  private consultaDetalle = 0;
   guardada: CompraGuardada | null = null;
 
   private readonly alVolver = () => {
@@ -125,6 +142,8 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     document.removeEventListener('visibilitychange', this.alVolver);
+    this.consultaPedidos++;
+    this.consultaDetalle++;
     if (this.reloj) clearInterval(this.reloj);
   }
 
@@ -240,6 +259,139 @@ export class TiendaPage implements OnInit, OnDestroy {
   verCuenta(): void {
     if (this.procesando() || this.confirmarCierre()) return;
     void this.router.navigateByUrl('/cuenta');
+  }
+
+  estadoVisible(estado: string): string {
+    const etiquetas: Record<string, string> = {
+      pendiente: 'Pendiente', confirmado: 'Confirmado', en_preparacion: 'En preparación',
+      preparado: 'Listo para retirar o entregar', entregado: 'Entregado', cancelado: 'Cancelado',
+    };
+    return etiquetas[estado] ?? 'Estado no disponible';
+  }
+
+  verSeguimiento(): void {
+    if (this.procesando() || this.confirmarCierre() || this.cancelandoPedido() ||
+        this.guardada && ['enviando', 'resultado_desconocido'].includes(this.guardada.fase)) return;
+    this.vista.set('seguimiento');
+    this.consultaDetalle++;
+    this.detallePedido.set(null);
+    this.confirmarCancelacion.set(false);
+    void this.cargarSeguimiento(1);
+  }
+
+  async cargarSeguimiento(pagina = 1): Promise<void> {
+    if (this.cargandoPedidos() || this.cancelandoPedido() || pagina < 1) return;
+    this.consultaDetalle++;
+    this.detallePedido.set(null);
+    this.confirmarCancelacion.set(false);
+    this.avisoDetalle.set('');
+    this.listaPedidos.set([]);
+    this.paginaPedidos.set({ pagina: 1, limite: 20, total: 0 });
+    if (this.filtroDesde() && this.filtroHasta() && this.filtroDesde() > this.filtroHasta()) {
+      this.avisoPedidos.set('La fecha desde no puede ser posterior a la fecha hasta.');
+      return;
+    }
+    const actual = ++this.consultaPedidos;
+    const sujeto = this.sesion.sujeto;
+    this.cargandoPedidos.set(true);
+    this.avisoPedidos.set('');
+    try {
+      const respuesta = await this.pedidos.listar({
+        ...(this.filtroEstado() ? { estado: this.filtroEstado() as EstadoPedido } : {}),
+        ...(this.filtroDesde() ? { desde: this.filtroDesde() } : {}),
+        ...(this.filtroHasta() ? { hasta: this.filtroHasta() } : {}), pagina,
+      });
+      if (actual !== this.consultaPedidos || sujeto !== this.sesion.sujeto) return;
+      this.listaPedidos.set(respuesta.datos);
+      this.paginaPedidos.set(respuesta.paginacion);
+    } catch (error) {
+      if (actual !== this.consultaPedidos) return;
+      if (sujeto !== this.sesion.sujeto && this.sesion.sujeto) return;
+      if (error instanceof PedidoError && error.estado === 400 && (this.filtroDesde() || this.filtroHasta())) {
+        this.avisoPedidos.set('El filtro de fechas no está disponible en el servidor o el rango no es válido. Puede borrar las fechas y filtrar por estado.');
+      } else this.errorSeguimiento(error, 'lista');
+    } finally {
+      if (actual === this.consultaPedidos) this.cargandoPedidos.set(false);
+    }
+  }
+
+  async abrirDetalle(id: string): Promise<void> {
+    const actual = ++this.consultaDetalle;
+    const sujeto = this.sesion.sujeto;
+    this.detallePedido.set(null);
+    this.confirmarCancelacion.set(false);
+    this.avisoDetalle.set('');
+    this.cargandoDetalle.set(true);
+    try {
+      const detalle = await this.pedidos.detalle(id);
+      if (actual !== this.consultaDetalle || sujeto !== this.sesion.sujeto) return;
+      this.detallePedido.set(detalle);
+    } catch (error) {
+      if (actual === this.consultaDetalle && (sujeto === this.sesion.sujeto || !this.sesion.sujeto)) this.errorSeguimiento(error, 'detalle');
+    } finally {
+      if (actual === this.consultaDetalle) this.cargandoDetalle.set(false);
+    }
+  }
+
+  solicitarCancelacion(): void {
+    if (this.detallePedido()?.estado !== 'pendiente' || this.detallePedido()?.pago.estado !== 'pendiente') return;
+    this.confirmarCancelacion.set(true);
+    afterNextRender(() => this.botonConfirmarCancelacion()?.nativeElement.focus(), { injector: this.injector });
+  }
+
+  descartarCancelacion(): void {
+    this.confirmarCancelacion.set(false);
+    afterNextRender(() => this.botonSolicitarCancelacion()?.nativeElement.focus(), { injector: this.injector });
+  }
+
+  async cancelarPedido(): Promise<void> {
+    const detalle = this.detallePedido();
+    if (!detalle || !this.confirmarCancelacion() || this.cancelandoPedido() ||
+        detalle.estado !== 'pendiente' || detalle.pago.estado !== 'pendiente') return;
+    const sujeto = this.sesion.sujeto;
+    this.confirmarCancelacion.set(false);
+    this.cancelandoPedido.set(true);
+    this.avisoCancelacion.set('Comprobando la cancelación con el servidor…');
+    try {
+      const resultado = await this.pedidos.cancelar(detalle.id_pedido);
+      if (sujeto !== this.sesion.sujeto) return;
+      this.detallePedido.set(null);
+      this.listaPedidos.update((lista) => lista.map((item) => item.id_pedido === detalle.id_pedido ? resultado.pedido : item));
+      this.avisoCancelacion.set(resultado.idempotente
+        ? 'El servidor confirmó que el pedido ya estaba cancelado. No se canceló otra vez.'
+        : 'El servidor confirmó la cancelación del pedido. No se ha realizado una devolución.');
+      await this.abrirDetalle(detalle.id_pedido);
+      if (!this.detallePedido() && sujeto === this.sesion.sujeto)
+        this.avisoDetalle.set('El pedido fue cancelado. No se pudo actualizar su historial; vuelva a consultar el detalle.');
+    } catch (error) {
+      if (sujeto !== this.sesion.sujeto && this.sesion.sujeto) return;
+      this.detallePedido.set(null);
+      this.errorSeguimiento(error, 'cancelacion');
+    } finally { this.cancelandoPedido.set(false); }
+  }
+
+  private errorSeguimiento(error: unknown, destino: 'lista' | 'detalle' | 'cancelacion'): void {
+    const pedidoError = error instanceof PedidoError ? error : null;
+    if (pedidoError?.codigo === 'sesion_reemplazada' || pedidoError?.estado === 401) {
+      this.listaPedidos.set([]);
+      this.detallePedido.set(null);
+      this.avisoCancelacion.set('La sesión cambió o caducó. Inicie sesión para consultar sus pedidos.');
+      void this.router.navigateByUrl('/acceso');
+      return;
+    }
+    const texto = pedidoError?.estado === 404 ? 'No se encontró el pedido solicitado.' :
+      pedidoError?.codigo === 'transicion_no_permitida' || pedidoError?.codigo === 'pago_no_cancelable'
+        ? 'El estado del pedido o del pago ya no permite cancelarlo. Actualice el detalle.' :
+      pedidoError?.codigo === 'estado_cambiado'
+        ? 'El estado del pedido cambió. Consulte el detalle antes de volver a intentarlo.' :
+      pedidoError?.estado === 503 || pedidoError?.estado === 0
+        ? 'No se pudo comprobar el resultado. Consulte el pedido antes de volver a intentarlo; no se reenvía automáticamente.' :
+      pedidoError?.estado === 403 ? 'Su sesión no tiene permiso para consultar estos pedidos.' :
+      pedidoError?.estado === 400 ? 'Los filtros o el pedido solicitado no son válidos.' :
+      'No se pudieron consultar los pedidos. Inténtelo más tarde.';
+    if (destino === 'lista') this.avisoPedidos.set(texto);
+    else if (destino === 'detalle') this.avisoDetalle.set(texto);
+    else this.avisoCancelacion.set(texto);
   }
 
   /** Pulsar de nuevo el orden activo vuelve al orden original. */

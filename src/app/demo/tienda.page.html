@@ -4,6 +4,7 @@
       <img src="assets/imagenes/logo-licoreria-junin-currinchero.png" alt="Licorería Junín Currinchero" />
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCatalogo()">Catálogo</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCarrito()">Carrito ({{ unidades() }})</button>
+      <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre() || cancelandoPedido() || guardada?.fase === 'enviando' || guardada?.fase === 'resultado_desconocido'" (click)="verSeguimiento()">Mis pedidos</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCuenta()">Mi cuenta</button>
       <button #botonCerrarSesion type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="cerrarSesion()">Cerrar sesión</button>
     </header>
@@ -89,6 +90,89 @@
           </section>
         }
       }
+    } @else if (vista() === 'seguimiento') {
+      <section class="compra" aria-labelledby="titulo-seguimiento">
+        <h1 id="titulo-seguimiento">Seguimiento e historial de pedidos</h1>
+        <p>Solo se consultan los pedidos de su sesión. Los estados y pagos son los informados por el servidor.</p>
+        <form (submit)="$event.preventDefault(); cargarSeguimiento(1)">
+          <label for="pedido-estado">Estado</label>
+          <select id="pedido-estado" [value]="filtroEstado()" [disabled]="cargandoPedidos()" (change)="filtroEstado.set($any($event.target).value)">
+            <option value="">Todos los estados</option>
+            <option value="pendiente">Pendiente</option>
+            <option value="confirmado">Confirmado</option>
+            <option value="en_preparacion">En preparación</option>
+            <option value="preparado">Listo para retirar o entregar</option>
+            <option value="entregado">Entregado</option>
+            <option value="cancelado">Cancelado</option>
+          </select>
+          <label for="pedido-desde">Desde (fecha de Ecuador)</label>
+          <input id="pedido-desde" type="date" [value]="filtroDesde()" [disabled]="cargandoPedidos()" (change)="filtroDesde.set($any($event.target).value)" />
+          <label for="pedido-hasta">Hasta (fecha de Ecuador)</label>
+          <input id="pedido-hasta" type="date" [value]="filtroHasta()" [disabled]="cargandoPedidos()" (change)="filtroHasta.set($any($event.target).value)" />
+          <button type="submit" [disabled]="cargandoPedidos()">{{ cargandoPedidos() ? 'Consultando…' : 'Aplicar filtros' }}</button>
+        </form>
+        @if (cargandoPedidos()) { <p role="status">Consultando pedidos propios…</p> }
+        @if (avisoPedidos()) { <p role="alert">{{ avisoPedidos() }}</p> }
+        @if (avisoCancelacion()) { <p role="status" aria-live="polite">{{ avisoCancelacion() }}</p> }
+        @if (!cargandoPedidos() && !avisoPedidos() && !listaPedidos().length) { <p role="status">No hay pedidos para estos filtros.</p> }
+        @if (listaPedidos().length) {
+          <p role="status">{{ paginaPedidos().total }} pedidos · página {{ paginaPedidos().pagina }}</p>
+          <ol>
+            @for (item of listaPedidos(); track item.id_pedido) {
+              <li>
+                <article>
+                  <strong>{{ item.codigo }}</strong>
+                  <span>Estado: {{ estadoVisible(item.estado) }}</span>
+                  <span>Fecha: <time [attr.datetime]="item.fecha_pedido">{{ item.fecha_pedido }}</time></span>
+                  <span>Total: USD {{ item.total }}</span>
+                  <button type="button" [disabled]="cancelandoPedido()" (click)="abrirDetalle(item.id_pedido)">Ver detalle de {{ item.codigo }}</button>
+                </article>
+              </li>
+            }
+          </ol>
+          <nav aria-label="Páginas de pedidos">
+            <button type="button" [disabled]="cargandoPedidos() || paginaPedidos().pagina <= 1" (click)="cargarSeguimiento(paginaPedidos().pagina - 1)">Anterior</button>
+            <button type="button" [disabled]="cargandoPedidos() || paginaPedidos().pagina * paginaPedidos().limite >= paginaPedidos().total" (click)="cargarSeguimiento(paginaPedidos().pagina + 1)">Siguiente</button>
+          </nav>
+        }
+        @if (cargandoDetalle()) { <p role="status">Consultando detalle del pedido…</p> }
+        @if (avisoDetalle()) { <p role="alert">{{ avisoDetalle() }}</p> }
+        @if (detallePedido(); as detalle) {
+          <section aria-labelledby="titulo-detalle-pedido">
+            <h2 id="titulo-detalle-pedido">Pedido {{ detalle.codigo }}</h2>
+            <dl class="datos">
+              <dt>Estado</dt><dd>{{ estadoVisible(detalle.estado) }}</dd>
+              <dt>Fecha</dt><dd>{{ detalle.fecha_pedido }}</dd>
+              <dt>Modalidad</dt><dd>{{ detalle.modalidad_entrega === 'domicilio' ? 'Domicilio' : 'Retiro' }}</dd>
+              <dt>Subtotal</dt><dd>USD {{ detalle.subtotal }}</dd>
+              <dt>Entrega</dt><dd>USD {{ detalle.costo_entrega }}</dd>
+              <dt>Total</dt><dd>USD {{ detalle.total }}</dd>
+              <dt>Pago</dt><dd>{{ detalle.pago.metodo }} · {{ detalle.pago.estado }} · USD {{ detalle.pago.monto }}</dd>
+            </dl>
+            <h3>Productos</h3>
+            @for (linea of detalle.detalles; track linea.id_producto) {
+              <p class="linea">{{ linea.nombre ?? 'Producto ' + linea.id_producto }} · {{ linea.cantidad }} × USD {{ linea.precio_unitario }} · USD {{ linea.subtotal }}</p>
+            }
+            <h3>Historial de estados</h3>
+            <ol>
+              @for (evento of detalle.historial; track $index) {
+                <li>{{ estadoVisible(evento.estado_nuevo) }} · <time [attr.datetime]="evento.fecha_cambio">{{ evento.fecha_cambio }}</time></li>
+              } @empty { <li>El servidor no informó cambios de estado.</li> }
+            </ol>
+            @if (detalle.estado === 'pendiente' && detalle.pago.estado === 'pendiente') {
+              <button #botonSolicitarCancelacion type="button" [disabled]="cancelandoPedido()" (click)="solicitarCancelacion()">Cancelar pedido</button>
+              @if (confirmarCancelacion()) {
+                <div role="group" aria-labelledby="titulo-confirmar-cancelacion" aria-describedby="texto-confirmar-cancelacion">
+                  <h3 id="titulo-confirmar-cancelacion">Confirmar cancelación</h3>
+                  <p id="texto-confirmar-cancelacion">¿Cancelar el pedido {{ detalle.codigo }}? El servidor volverá a comprobar el estado del pedido y del pago antes de decidir.</p>
+                  <button #botonConfirmarCancelacion type="button" [disabled]="cancelandoPedido()" (click)="cancelarPedido()">Sí, cancelar pedido</button>
+                  <button type="button" [disabled]="cancelandoPedido()" (click)="descartarCancelacion()">No cancelar</button>
+                </div>
+              }
+            }
+          </section>
+        }
+      </section>
     } @else if (vista() === 'carrito') {
       <h1>Carrito</h1>
       @for (l of carrito(); track l.producto.id) {
@@ -182,7 +266,7 @@
               }
                <p>El pago en efectivo se realiza al {{ cotizacion()?.modalidad_entrega === 'domicilio' ? 'recibir el pedido' : 'retirar' }}; registrar el pedido no significa que esté pagado ni confirmado.</p>
               <button type="button" (click)="nuevaCompra()">Iniciar otra compra</button>
-              <button type="button" class="enlace" disabled>Cancelar pedido · no habilitado</button>
+              <button type="button" class="enlace" (click)="verSeguimiento()">Ver seguimiento y opciones del pedido</button>
             }
           }
           @case ('error') {

@@ -120,6 +120,44 @@ describe('PedidosService · contrato Rev. 4', () => {
     await expect(servicio.detalle('../20')).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
   });
 
+  it('E2 filtra por estado, fechas y página sin credenciales ni titular en URL; valida rangos antes de enviar', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ datos: [], paginacion: { pagina: 2, limite: 20, total: 0 } }));
+    const api = TestBed.inject(PedidosService);
+    await api.listar({ estado: 'preparado', desde: '2026-12-01', hasta: '2026-12-23', pagina: 2 });
+    expect(fetchDoble.mock.calls[0][0]).toBe('/api/pedidos?estado=preparado&desde=2026-12-01&hasta=2026-12-23&pagina=2');
+    expect(fetchDoble.mock.calls[0][1]?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer jwt-en-memoria' }));
+    for (const filtros of [{ desde: '2026-02-30' }, { desde: '2026-12-24', hasta: '2026-12-23' }, { pagina: 0 }])
+      await expect(api.listar(filtros)).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    expect(fetchDoble).toHaveBeenCalledOnce();
+  });
+
+  it('cancela solo con ID canónico y motivo opcional, valida acuse e idempotencia sin inventar historial', async () => {
+    const cancelado = { ...pedido, estado: 'cancelado' };
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(simular({ pedido: cancelado, idempotente: false }))
+      .mockResolvedValueOnce(simular({ pedido: cancelado, idempotente: true }));
+    const api = TestBed.inject(PedidosService);
+    expect((await api.cancelar('19', ' Solicitud propia ')).idempotente).toBe(false);
+    expect((await api.cancelar('19')).idempotente).toBe(true);
+    expect(fetchDoble.mock.calls.map(([url]) => url)).toEqual(['/api/pedidos/19/cancelacion', '/api/pedidos/19/cancelacion']);
+    expect(JSON.parse(fetchDoble.mock.calls[0][1]?.body as string)).toEqual({ motivo: 'Solicitud propia' });
+    expect(fetchDoble.mock.calls[1][1]?.body).toBeUndefined();
+    await expect(api.cancelar('../20')).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    await expect(api.cancelar('19', ' ')).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    expect(fetchDoble).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancela sin revelar titularidad, conserva 409 y 503 y el 401 invalida la sesión', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(simular({ error: 'no_encontrado' }, 404))
+      .mockResolvedValueOnce(simular({ error: 'transicion_no_permitida' }, 409))
+      .mockResolvedValueOnce(simular({ error: 'estado_cambiado' }, 409))
+      .mockResolvedValueOnce(simular({ error: 'conflicto_concurrencia' }, 503))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    const api = TestBed.inject(PedidosService);
+    for (const [estado, codigo] of [[404, 'no_encontrado'], [409, 'transicion_no_permitida'], [409, 'estado_cambiado'], [503, 'conflicto_concurrencia'], [401, 'sesion_no_valida']] as const)
+      await expect(api.cancelar('19')).rejects.toMatchObject({ estado, codigo });
+    expect(sesion.invalidar).toHaveBeenCalledOnce();
+  });
+
   it('base compartida same-origin: Bearer solo al /api previsto; Android sin HTTPS falla cerrado', async () => {
     const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ cotizacion: c }));
     expect(apiUrl('/cotizaciones')).toBe('/api/cotizaciones');
