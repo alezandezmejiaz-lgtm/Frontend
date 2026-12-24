@@ -3,7 +3,7 @@ import { Router } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 import { SesionService } from '../acceso/sesion.service';
 import { EstadoCompra, type CompraGuardada } from './compra-estado';
-import { PedidosService, PedidoError, type Cotizacion, type Pedido, type PedidoDetalle, type EstadoPedido, type ResultadoCotizacion } from './pedidos.service';
+import { PedidosService, PedidoError, type Cotizacion, type DatosBancarios, type Pedido, type PedidoDetalle, type EstadoPedido, type ResultadoCotizacion } from './pedidos.service';
 import { apiUrl, imagenBackendUrl } from './api-base';
 import { DireccionError, DireccionesService, type Direccion } from '../cuenta/direcciones.service';
 import { CarritoService } from './carrito.service';
@@ -39,6 +39,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   private readonly botonCerrarSesion = viewChild<ElementRef<HTMLButtonElement>>('botonCerrarSesion');
   private readonly botonConfirmarCancelacion = viewChild<ElementRef<HTMLButtonElement>>('botonConfirmarCancelacion');
   private readonly botonSolicitarCancelacion = viewChild<ElementRef<HTMLButtonElement>>('botonSolicitarCancelacion');
+  private readonly inputComprobante = viewChild<ElementRef<HTMLInputElement>>('inputComprobante');
+  private readonly botonCerrarAmpliado = viewChild<ElementRef<HTMLButtonElement>>('botonCerrarAmpliado');
   private origenCierre: HTMLElement | null = null;
   readonly estado = signal<'cargando' | 'listo' | 'error'>('cargando');
   readonly mensaje = signal('');
@@ -75,6 +77,21 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly confirmarCancelacion = signal(false);
   readonly cancelandoPedido = signal(false);
   readonly avisoCancelacion = signal('');
+  readonly metodoPago = signal<'efectivo' | 'banca_movil'>('efectivo');
+  readonly datosBancarios = signal<DatosBancarios | null>(null);
+  readonly cargandoDatosBancarios = signal(false);
+  readonly avisoDatosBancarios = signal('');
+  readonly avisoCopiado = signal('');
+  readonly referenciaPago = signal('');
+  readonly comprobante = signal<File | null>(null);
+  readonly previsualizacionComprobante = signal<string | null>(null);
+  readonly avisoComprobante = signal('');
+  readonly mostrarAmpliado = signal(false);
+  readonly referenciaValida = computed(() => {
+    const referencia = this.referenciaPago().trim();
+    return referencia.length >= 1 && [...referencia].length <= 100 && !/[\p{Cc}]/u.test(referencia);
+  });
+  readonly bancaMovilLista = computed(() => this.referenciaValida() && this.comprobante() !== null);
   readonly comprobandoReciente = signal(false);
   readonly vigencia = computed(() => {
     const segundos = this.segundos();
@@ -113,6 +130,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   private modificacionCarrito: number | null = null;
   private consultaPedidos = 0;
   private consultaDetalle = 0;
+  private consultaDatosBancarios = 0;
+  private origenAmpliar: HTMLElement | null = null;
   guardada: CompraGuardada | null = null;
 
   private readonly alVolver = () => {
@@ -144,6 +163,8 @@ export class TiendaPage implements OnInit, OnDestroy {
     document.removeEventListener('visibilitychange', this.alVolver);
     this.consultaPedidos++;
     this.consultaDetalle++;
+    this.consultaDatosBancarios++;
+    if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
     if (this.reloj) clearInterval(this.reloj);
   }
 
@@ -394,6 +415,98 @@ export class TiendaPage implements OnInit, OnDestroy {
     else this.avisoCancelacion.set(texto);
   }
 
+  seleccionarMetodoPago(metodo: 'efectivo' | 'banca_movil'): void {
+    if (this.procesando() || this.metodoPago() === metodo) return;
+    this.metodoPago.set(metodo);
+    if (metodo === 'banca_movil' && !this.datosBancarios()) void this.cargarDatosBancarios();
+  }
+
+  async cargarDatosBancarios(): Promise<void> {
+    if (this.cargandoDatosBancarios()) return;
+    const actual = ++this.consultaDatosBancarios;
+    const sujeto = this.sesion.sujeto;
+    this.cargandoDatosBancarios.set(true);
+    this.avisoDatosBancarios.set('');
+    try {
+      const datos = await this.pedidos.datosBancarios();
+      if (actual !== this.consultaDatosBancarios || sujeto !== this.sesion.sujeto) return;
+      this.datosBancarios.set(datos);
+    } catch (error) {
+      if (actual !== this.consultaDatosBancarios) return;
+      if (error instanceof PedidoError && (error.estado === 401 || error.codigo === 'sesion_reemplazada')) {
+        this.problema(error, 'carrito');
+        return;
+      }
+      this.datosBancarios.set(null);
+      this.avisoDatosBancarios.set(error instanceof PedidoError && error.estado === 404
+        ? 'No hay una cuenta de banca móvil configurada. Elija efectivo o inténtelo más tarde.'
+        : 'No se pudieron consultar los datos bancarios. Elija efectivo o inténtelo más tarde.');
+    } finally {
+      if (actual === this.consultaDatosBancarios) this.cargandoDatosBancarios.set(false);
+    }
+  }
+
+  async copiarNumeroCuenta(): Promise<void> {
+    const numero = this.datosBancarios()?.numero_cuenta;
+    if (!numero) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('portapapeles_no_disponible');
+      await navigator.clipboard.writeText(numero);
+      this.avisoCopiado.set('Número de cuenta copiado.');
+    } catch {
+      this.avisoCopiado.set('No se pudo copiar el número. Selecciónelo y cópielo manualmente.');
+    }
+  }
+
+  seleccionarComprobante(evento: Event): void {
+    const entrada = evento.target as HTMLInputElement;
+    const archivo = entrada.files?.[0] ?? null;
+    entrada.value = '';
+    if (!archivo) return;
+    const tiposPermitidos = ['image/jpeg', 'image/png', 'application/pdf'];
+    if (!tiposPermitidos.includes(archivo.type) || archivo.size > 5 * 1024 * 1024) {
+      this.avisoComprobante.set('Seleccione un archivo JPEG, PNG o PDF de hasta 5 MB. El Backend validará el contenido real del archivo.');
+      return;
+    }
+    this.avisoComprobante.set('');
+    if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
+    this.comprobante.set(archivo);
+    this.previsualizacionComprobante.set(archivo.type.startsWith('image/') ? URL.createObjectURL(archivo) : null);
+  }
+
+  reemplazarComprobante(): void {
+    this.inputComprobante()?.nativeElement.click();
+  }
+
+  quitarComprobante(): void {
+    if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
+    this.comprobante.set(null);
+    this.previsualizacionComprobante.set(null);
+    this.avisoComprobante.set('');
+  }
+
+  verAmpliado(): void {
+    if (!this.comprobante()) return;
+    this.origenAmpliar = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    this.mostrarAmpliado.set(true);
+    afterNextRender(() => this.botonCerrarAmpliado()?.nativeElement.focus(), { injector: this.injector });
+  }
+
+  cerrarAmpliado(): void {
+    this.mostrarAmpliado.set(false);
+    afterNextRender(() => {
+      this.origenAmpliar?.focus();
+      this.origenAmpliar = null;
+    }, { injector: this.injector });
+  }
+
+  teclaAmpliado(evento: KeyboardEvent): void {
+    if (evento.key === 'Escape') {
+      evento.preventDefault();
+      this.cerrarAmpliado();
+    }
+  }
+
   /** Pulsar de nuevo el orden activo vuelve al orden original. */
   ordenar(sentido: 'precio-asc' | 'precio-desc'): void {
     this.orden.set(this.orden() === sentido ? 'original' : sentido);
@@ -531,6 +644,22 @@ export class TiendaPage implements OnInit, OnDestroy {
     if (!this.carritoLocal.limpiar(this.sesion.sujeto))
       this.avisoCarrito.set('No se pudo borrar el carrito guardado de este dispositivo.');
     else this.avisoCarrito.set('');
+    this.reiniciarPagoBancaMovil();
+  }
+
+  private reiniciarPagoBancaMovil(): void {
+    this.consultaDatosBancarios++;
+    if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
+    this.metodoPago.set('efectivo');
+    this.datosBancarios.set(null);
+    this.cargandoDatosBancarios.set(false);
+    this.avisoDatosBancarios.set('');
+    this.avisoCopiado.set('');
+    this.referenciaPago.set('');
+    this.comprobante.set(null);
+    this.previsualizacionComprobante.set(null);
+    this.avisoComprobante.set('');
+    this.mostrarAmpliado.set(false);
   }
 
   private actualizarReloj(cotizacion: Cotizacion): void {
@@ -616,7 +745,7 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   async cotizar(revisarAnterior = false): Promise<void> {
     if (this.procesando()) return;
-    if (!revisarAnterior) this.verificarVigenciaCarrito();
+    if (!revisarAnterior) { this.verificarVigenciaCarrito(); this.reiniciarPagoBancaMovil(); }
     if (this.comprobandoReciente() && !revisarAnterior) {
       this.avisoReciente.set('Comprobando pedidos propios recientes antes de cotizar…');
       return;
@@ -688,13 +817,17 @@ export class TiendaPage implements OnInit, OnDestroy {
     if (/[\p{Cc}]/u.test(this.observaciones()) || [...this.observaciones()].length > 500) {
       this.mostrarError('Las observaciones deben tener hasta 500 caracteres, sin caracteres de control.', 'revision'); return;
     }
+    const comprobante = this.comprobante();
+    if (this.metodoPago() === 'banca_movil' && (!this.referenciaValida() || !comprobante)) return;
     this.procesando.set(true);
     this.identidadRevisada = false;
     try {
       // Se registra el envío en memoria antes de llamar E1; nunca hay cola offline.
       this.guardar({ cotizacion, fase: 'enviando', observaciones: this.observaciones() });
       this.vista.set('enviando');
-      const resultado = await this.pedidos.registrar(cotizacion, this.observaciones());
+      const resultado = this.metodoPago() === 'banca_movil' && comprobante
+        ? await this.pedidos.registrarBancaMovil(cotizacion, this.observaciones(), this.referenciaPago(), comprobante)
+        : await this.pedidos.registrar(cotizacion, this.observaciones());
       this.pedido.set(resultado.pedido);
       this.idempotente.set(resultado.idempotente);
       this.guardar({ cotizacion, fase: 'enviado', observaciones: this.observaciones(), id_pedido: resultado.pedido.id_pedido });
@@ -742,6 +875,7 @@ export class TiendaPage implements OnInit, OnDestroy {
       this.observaciones.set('');
       this.carrito.set([]);
       this.identidadRevisada = false;
+      this.reiniciarPagoBancaMovil();
       this.vista.set('catalogo');
       this.avisoReciente.set('La sesión cambió. Consulta tus pedidos antes de iniciar otra compra.');
       return;
@@ -770,6 +904,10 @@ export class TiendaPage implements OnInit, OnDestroy {
       no_disponible: 'El servicio no está disponible. Consulta el estado antes de repetir el envío.',
       conflicto_concurrencia: 'El servicio está ocupado. Consulta el estado antes de repetir el envío.',
       sin_conexion: 'Sin conexión. No se guardó ninguna compra para enviar después.',
+      archivo_demasiado_grande: 'El comprobante supera el tamaño máximo de 5 MB. Consulta el estado del pedido antes de intentarlo de nuevo.',
+      tipo_archivo_no_permitido: 'El comprobante no tiene un formato permitido (JPEG, PNG o PDF). Consulta el estado del pedido antes de intentarlo de nuevo.',
+      comprobante_requerido: 'Falta el comprobante de la transferencia. Consulta el estado del pedido antes de intentarlo de nuevo.',
+      metodo_pago_no_habilitado: 'La banca móvil no está habilitada en este momento. Consulta el estado del pedido o elige efectivo.',
     };
     const accion = error.estado === 401 ? 'acceso' :
       ['cotizacion_caducada', 'precio_cambiado', 'cotizacion_invalida'].includes(error.codigo) ? 'recotizar' :

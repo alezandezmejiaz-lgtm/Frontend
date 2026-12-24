@@ -48,6 +48,7 @@ export interface ListaPedidos { datos: Pedido[]; paginacion: { pagina: number; l
 export interface ResultadoPedido { pedido: Pedido; idempotente: boolean; }
 export type EstadoPedido = 'pendiente' | 'confirmado' | 'en_preparacion' | 'preparado' | 'entregado' | 'cancelado';
 export interface FiltrosPedidos { estado?: EstadoPedido; desde?: string; hasta?: string; pagina?: number; }
+export interface DatosBancarios { banco: string; titular: string; tipo_cuenta: string | null; numero_cuenta: string; }
 export interface PedidoExistente { id_pedido: string; codigo: string; estado: string; total: string; fecha_pedido: string; }
 export type ResultadoCotizacion = { cotizacion: Cotizacion } | { pedido_existente: PedidoExistente };
 
@@ -68,6 +69,7 @@ type RespuestaApi = Record<string, unknown> & {
   subtotal?: unknown; costo_entrega?: unknown; hora_servidor?: unknown; vigente_hasta?: unknown;
   detalles?: unknown; avisos?: unknown; pedido?: unknown; idempotente?: unknown; datos?: unknown;
   paginacion?: unknown; metodo?: unknown; monto?: unknown; historial?: unknown;
+  banco?: unknown; titular?: unknown; tipo_cuenta?: unknown; numero_cuenta?: unknown;
 };
 const objeto = (valor: unknown): valor is RespuestaApi => !!valor && typeof valor === 'object' && !Array.isArray(valor);
 const pedidoValido = (valor: unknown): valor is Pedido =>
@@ -88,7 +90,8 @@ export class PedidosService {
     try {
       respuesta = await fetch(apiUrl(`/${ruta}`), {
         ...opciones,
-        headers: { Authorization: `Bearer ${credencial.token}`, ...(opciones.body ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { Authorization: `Bearer ${credencial.token}`,
+          ...(opciones.body && !(opciones.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}) },
         signal: AbortSignal.timeout(8000),
         cache: 'no-store',
       });
@@ -149,6 +152,40 @@ export class PedidosService {
         metodo_pago: 'efectivo', ...(cotizacion.modalidad_entrega === 'domicilio' ? { id_direccion: cotizacion.id_direccion } : {}),
         ...(observaciones.trim() ? { observaciones: observaciones.trim() } : {}) }),
     });
+    if (!objeto(datos) || !pedidoValido(datos.pedido) || typeof datos.idempotente !== 'boolean' ||
+        (respuesta.status !== 201 && respuesta.status !== 200) || datos.idempotente !== (respuesta.status === 200)) {
+      throw new PedidoError(503, 'respuesta_invalida');
+    }
+    return { pedido: datos.pedido, idempotente: datos.idempotente };
+  }
+
+  async datosBancarios(): Promise<DatosBancarios> {
+    const { datos } = await this.solicitar('pagos/banca-movil/datos');
+    if (!objeto(datos) || typeof datos.banco !== 'string' || typeof datos.titular !== 'string' ||
+        typeof datos.numero_cuenta !== 'string' ||
+        (datos.tipo_cuenta !== null && datos.tipo_cuenta !== undefined && typeof datos.tipo_cuenta !== 'string')) {
+      throw new PedidoError(503, 'respuesta_invalida');
+    }
+    return { banco: datos.banco, titular: datos.titular, numero_cuenta: datos.numero_cuenta,
+      tipo_cuenta: typeof datos.tipo_cuenta === 'string' ? datos.tipo_cuenta : null };
+  }
+
+  async registrarBancaMovil(cotizacion: Cotizacion, observaciones: string, referencia: string, comprobante: File): Promise<ResultadoPedido> {
+    if (cotizacion.modalidad_entrega === 'domicilio' && (!cotizacion.id_direccion || !/^[1-9]\d{0,18}$/.test(cotizacion.id_direccion))) {
+      throw new PedidoError(400, 'entrada_invalida');
+    }
+    if (!referencia.trim() || [...referencia].length > 100 || /[\p{Cc}]/u.test(referencia)) {
+      throw new PedidoError(400, 'entrada_invalida');
+    }
+    const formData = new FormData();
+    formData.set('cotizacion', cotizacion.token);
+    formData.set('total_cotizado', cotizacion.total_cotizado);
+    formData.set('metodo_pago', 'banca_movil');
+    if (cotizacion.modalidad_entrega === 'domicilio') formData.set('id_direccion', cotizacion.id_direccion!);
+    if (observaciones.trim()) formData.set('observaciones', observaciones.trim());
+    formData.set('referencia', referencia.trim());
+    formData.set('comprobante', comprobante, comprobante.name);
+    const { respuesta, datos } = await this.solicitar('pedidos', { method: 'POST', body: formData });
     if (!objeto(datos) || !pedidoValido(datos.pedido) || typeof datos.idempotente !== 'boolean' ||
         (respuesta.status !== 201 && respuesta.status !== 200) || datos.idempotente !== (respuesta.status === 200)) {
       throw new PedidoError(503, 'respuesta_invalida');

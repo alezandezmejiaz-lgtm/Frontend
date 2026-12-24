@@ -179,4 +179,69 @@ describe('PedidosService · contrato Rev. 4', () => {
     await expect(servicio.registrar(c, '')).rejects.toMatchObject({ estado: 401, codigo: 'sesion_no_valida' });
     expect(sesion.invalidar).toHaveBeenCalledTimes(2);
   });
+
+  it('datosBancarios consulta la cuenta configurada y distingue 404 de 503', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular({ banco: 'Banco Ficticio', titular: 'Beneficiario Ficticio', tipo_cuenta: 'Ahorros', numero_cuenta: '1234567890' }))
+      .mockResolvedValueOnce(simular({ error: 'no_encontrado' }, 404))
+      .mockResolvedValueOnce(simular({ error: 'no_disponible' }, 503));
+    const api = TestBed.inject(PedidosService);
+    expect(await api.datosBancarios()).toEqual({ banco: 'Banco Ficticio', titular: 'Beneficiario Ficticio', tipo_cuenta: 'Ahorros', numero_cuenta: '1234567890' });
+    expect(fetchDoble.mock.calls[0][0]).toBe('/api/pagos/banca-movil/datos');
+    await expect(api.datosBancarios()).rejects.toMatchObject({ estado: 404, codigo: 'no_encontrado' });
+    await expect(api.datosBancarios()).rejects.toMatchObject({ estado: 503, codigo: 'no_disponible' });
+  });
+
+  it('registrarBancaMovil envía FormData multipart sin fijar Content-Type manualmente y recorta observaciones y referencia', async () => {
+    const archivo = new File(['contenido'], 'comprobante.jpg', { type: 'image/jpeg' });
+    const fetchDoble = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular({ pedido: { ...pedido, pago: { metodo: 'banca_movil', estado: 'en_verificacion', monto: '25.00' } }, idempotente: false }, 201))
+      .mockResolvedValueOnce(simular({ pedido, idempotente: true }, 200));
+    const api = TestBed.inject(PedidosService);
+    const resultado = await api.registrarBancaMovil(c, '  Dejar en portería  ', '  REF-001  ', archivo);
+    expect(resultado.idempotente).toBe(false);
+    const [url, opciones] = fetchDoble.mock.calls[0];
+    expect(url).toBe('/api/pedidos');
+    expect(opciones?.body).toBeInstanceOf(FormData);
+    expect((opciones?.headers as Record<string, string>)['Content-Type']).toBeUndefined();
+    expect(opciones?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer jwt-en-memoria' }));
+    const cuerpo = opciones?.body as FormData;
+    expect(cuerpo.get('cotizacion')).toBe(c.token);
+    expect(cuerpo.get('total_cotizado')).toBe(c.total_cotizado);
+    expect(cuerpo.get('metodo_pago')).toBe('banca_movil');
+    expect(cuerpo.get('referencia')).toBe('REF-001');
+    expect(cuerpo.get('observaciones')).toBe('Dejar en portería');
+    const enviado = cuerpo.get('comprobante') as File;
+    expect(enviado).toBeInstanceOf(File);
+    expect(enviado.name).toBe('comprobante.jpg');
+    expect((await api.registrarBancaMovil(c, '', 'REF-002', archivo)).idempotente).toBe(true);
+  });
+
+  it('registrarBancaMovil rechaza referencia inválida sin llamar a la red; domicilio exige dirección', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch');
+    const api = TestBed.inject(PedidosService);
+    const archivo = new File(['x'], 'a.png', { type: 'image/png' });
+    await expect(api.registrarBancaMovil(c, '', '', archivo)).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    await expect(api.registrarBancaMovil(c, '', '   ', archivo)).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    await expect(api.registrarBancaMovil(c, '', 'a'.repeat(101), archivo)).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    await expect(api.registrarBancaMovil({ ...c, modalidad_entrega: 'domicilio' }, '', 'REF', archivo)).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    expect(fetchDoble).not.toHaveBeenCalled();
+  });
+
+  it('registrarBancaMovil conserva 413, 415, 422 y 409 del Backend; 401 invalida la sesión', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular({ error: 'archivo_demasiado_grande' }, 413))
+      .mockResolvedValueOnce(simular({ error: 'tipo_archivo_no_permitido' }, 415))
+      .mockResolvedValueOnce(simular({ error: 'comprobante_requerido' }, 422))
+      .mockResolvedValueOnce(simular({ error: 'metodo_pago_no_habilitado' }, 422))
+      .mockResolvedValueOnce(simular({ error: 'cotizacion_caducada' }, 409))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    const api = TestBed.inject(PedidosService);
+    const archivo = new File(['x'], 'a.pdf', { type: 'application/pdf' });
+    for (const [estado, codigo] of [[413, 'archivo_demasiado_grande'], [415, 'tipo_archivo_no_permitido'], [422, 'comprobante_requerido'],
+      [422, 'metodo_pago_no_habilitado'], [409, 'cotizacion_caducada'], [401, 'sesion_no_valida']] as const) {
+      await expect(api.registrarBancaMovil(c, '', 'REF', archivo)).rejects.toMatchObject({ estado, codigo });
+    }
+    expect(sesion.invalidar).toHaveBeenCalledOnce();
+  });
 });

@@ -264,7 +264,11 @@
                   <p>{{ evento.estado_nuevo }} · {{ evento.fecha_cambio }} UTC</p>
                 }
               }
-               <p>El pago en efectivo se realiza al {{ cotizacion()?.modalidad_entrega === 'domicilio' ? 'recibir el pedido' : 'retirar' }}; registrar el pedido no significa que esté pagado ni confirmado.</p>
+               @if (p.pago?.metodo === 'banca_movil') {
+                 <p>El comprobante quedó registrado y el pago está en verificación administrativa; esto no confirma que la transferencia haya sido recibida.</p>
+               } @else {
+                 <p>El pago en efectivo se realiza al {{ cotizacion()?.modalidad_entrega === 'domicilio' ? 'recibir el pedido' : 'retirar' }}; registrar el pedido no significa que esté pagado ni confirmado.</p>
+               }
               <button type="button" (click)="nuevaCompra()">Iniciar otra compra</button>
               <button type="button" class="enlace" (click)="verSeguimiento()">Ver seguimiento y opciones del pedido</button>
             }
@@ -326,18 +330,67 @@
                     }
                     @case ('pago') {
                       <h1>Método de pago</h1>
-                      <p><strong>Efectivo al {{ c.modalidad_entrega === 'domicilio' ? 'recibir el pedido' : 'retirar' }}.</strong> El pago no se confirma al registrar el pedido.</p>
-                      <p>Banca móvil: no habilitado.</p>
-                      <button type="button" (click)="continuar('revision')">Revisar pedido</button>
+                      <fieldset>
+                        <legend>Elija el método de pago</legend>
+                        <label><input type="radio" name="metodo-pago" [checked]="metodoPago() === 'efectivo'" (change)="seleccionarMetodoPago('efectivo')" /> Efectivo</label>
+                        <label><input type="radio" name="metodo-pago" [checked]="metodoPago() === 'banca_movil'" (change)="seleccionarMetodoPago('banca_movil')" /> Banca móvil (transferencia)</label>
+                      </fieldset>
+                      @if (metodoPago() === 'efectivo') {
+                        <p><strong>Efectivo al {{ c.modalidad_entrega === 'domicilio' ? 'recibir el pedido' : 'retirar' }}.</strong> El pago no se confirma al registrar el pedido.</p>
+                      } @else {
+                        <h2>Transferencia por banca móvil</h2>
+                        @if (cargandoDatosBancarios()) { <p role="status">Consultando los datos bancarios…</p> }
+                        @if (avisoDatosBancarios()) { <p role="alert">{{ avisoDatosBancarios() }}</p> }
+                        @if (datosBancarios(); as banco) {
+                          <dl class="datos">
+                            <dt>Banco</dt><dd>{{ banco.banco }}</dd>
+                            <dt>Beneficiario</dt><dd>{{ banco.titular }}</dd>
+                            @if (banco.tipo_cuenta) { <dt>Tipo de cuenta</dt><dd>{{ banco.tipo_cuenta }}</dd> }
+                            <dt>Número de cuenta</dt><dd id="numero-cuenta-banca-movil">{{ banco.numero_cuenta }}</dd>
+                            <dt>Importe exacto</dt><dd>USD {{ c.total_cotizado }}</dd>
+                          </dl>
+                          <button type="button" (click)="copiarNumeroCuenta()">Copiar número de cuenta</button>
+                          @if (avisoCopiado()) { <p role="status" aria-live="polite">{{ avisoCopiado() }}</p> }
+                          <p>Realice la transferencia fuera de la aplicación por el importe exacto a la cuenta indicada. Si no puede copiar, seleccione el número de cuenta manualmente y cópielo.</p>
+                          <label for="referencia-pago">Referencia de la transferencia</label>
+                          <input id="referencia-pago" type="text" maxlength="100" [value]="referenciaPago()" (input)="referenciaPago.set($any($event.target).value)" />
+                          <input #inputComprobante type="file" accept="image/jpeg,image/png,application/pdf" hidden (change)="seleccionarComprobante($event)" />
+                          @if (!comprobante()) {
+                            <button type="button" (click)="reemplazarComprobante()">Seleccionar comprobante</button>
+                          } @else {
+                            @if (previsualizacionComprobante(); as url) {
+                              <img [src]="url" alt="Vista previa del comprobante seleccionado" class="vista-previa-comprobante" />
+                            } @else {
+                              <p>{{ comprobante()?.name }} · {{ ((comprobante()?.size ?? 0) / 1024 / 1024).toFixed(2) }} MB · PDF</p>
+                            }
+                            <button type="button" (click)="verAmpliado()">Ampliar</button>
+                            <button type="button" (click)="reemplazarComprobante()">Reemplazar</button>
+                            <button type="button" class="enlace" (click)="quitarComprobante()">Quitar</button>
+                          }
+                          @if (avisoComprobante()) { <p role="alert">{{ avisoComprobante() }}</p> }
+                          @if (mostrarAmpliado()) {
+                            <div role="dialog" aria-modal="true" aria-labelledby="titulo-ampliar-comprobante" (keydown)="teclaAmpliado($event)">
+                              <h2 id="titulo-ampliar-comprobante">Comprobante seleccionado</h2>
+                              @if (previsualizacionComprobante(); as urlAmpliada) {
+                                <img [src]="urlAmpliada" alt="Comprobante ampliado" class="vista-ampliada-comprobante" />
+                              } @else {
+                                <p>{{ comprobante()?.name }} · {{ ((comprobante()?.size ?? 0) / 1024 / 1024).toFixed(2) }} MB · PDF</p>
+                              }
+                              <button #botonCerrarAmpliado type="button" (click)="cerrarAmpliado()">Cerrar</button>
+                            </div>
+                          }
+                        }
+                      }
+                      <button type="button" [disabled]="metodoPago() === 'banca_movil' && !bancaMovilLista()" (click)="continuar('revision')">Revisar pedido</button>
                     }
                     @case ('revision') {
                       <h1>Revisar y registrar</h1>
-                      <p>{{ c.modalidad_entrega === 'domicilio' ? 'Entrega a domicilio' : 'Retiro en el local' }} · Pago en efectivo · Sujeto a horario, existencias, teléfono, {{ c.modalidad_entrega === 'domicilio' ? 'cobertura, ' : '' }}y verificación de edad por el Backend.</p>
+                      <p>{{ c.modalidad_entrega === 'domicilio' ? 'Entrega a domicilio' : 'Retiro en el local' }} · {{ metodoPago() === 'banca_movil' ? 'Pago por banca móvil' : 'Pago en efectivo' }} · Sujeto a horario, existencias, teléfono, {{ c.modalidad_entrega === 'domicilio' ? 'cobertura, ' : '' }}y verificación de edad por el Backend.</p>
                       @if (c.modalidad_entrega === 'domicilio') { <p>Dirección elegida: {{ direccionSeleccionada()?.direccion ?? 'Dirección guardada de la cotización' }}.</p> }
                       <label for="observaciones">Observaciones (opcional, máximo 500 caracteres)</label>
                       <textarea id="observaciones" rows="3" maxlength="500" [value]="observaciones()" (input)="observaciones.set($any($event.target).value)"></textarea>
                       <p class="vigencia" role="status">{{ segundos() > 0 ? 'Vigencia: ' + vigencia() : 'Cotización caducada' }}</p>
-                      <button type="button" [disabled]="procesando() || !segundos()" (click)="registrar()">Registrar pedido · USD {{ c.total_cotizado }}</button>
+                      <button type="button" [disabled]="procesando() || !segundos() || (metodoPago() === 'banca_movil' && !bancaMovilLista())" (click)="registrar()">{{ metodoPago() === 'banca_movil' ? 'Comprar productos' : 'Registrar pedido' }} · USD {{ c.total_cotizado }}</button>
                       @if (!segundos()) { <button type="button" class="enlace" (click)="cotizar(true)">Actualizar precios y cotizar de nuevo</button> }
                     }
                   }
@@ -345,7 +398,7 @@
                 <aside class="resumen-fijo" aria-label="Total cotizado">
                   <h2>Tu cotización</h2>
                   <dl class="datos"><dt>Subtotal</dt><dd>USD {{ c.subtotal }}</dd><dt>Entrega</dt><dd>USD {{ c.costo_entrega }}</dd><dt>Total</dt><dd><strong>USD {{ c.total_cotizado }}</strong></dd></dl>
-                   <p>{{ c.modalidad_entrega === 'domicilio' ? 'Domicilio' : 'Retiro' }} · efectivo</p>
+                   <p>{{ c.modalidad_entrega === 'domicilio' ? 'Domicilio' : 'Retiro' }} · {{ metodoPago() === 'banca_movil' ? 'Banca móvil' : 'Efectivo' }}</p>
                 </aside>
               </div>
             }

@@ -19,7 +19,8 @@ const pedido = { id_pedido: '1', codigo: 'PED-PRUEBA', estado: 'pendiente', tota
 
 describe('TiendaPage · retiro y efectivo', () => {
   const sesion = { credencial: 'jwt-doble', sujeto: '1', cerrar: vi.fn().mockResolvedValue(undefined) };
-  const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn(), cancelar: vi.fn() };
+  const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn(), cancelar: vi.fn(),
+    datosBancarios: vi.fn(), registrarBancaMovil: vi.fn() };
   const direccionesApi = { listar: vi.fn() };
   const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: true };
   const producto = { id: 1, nombre: 'Producto reciente', categoria: 'Prueba', presentacion: 'Unidad', precio: 0.1, disponible: true, stock: 2, imagen: '' };
@@ -38,6 +39,8 @@ describe('TiendaPage · retiro y efectivo', () => {
     servicio.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
     servicio.detalle.mockReset().mockResolvedValue({ ...pedido, pago: { metodo: 'efectivo', estado: 'pendiente', monto: '12.50' } });
     servicio.cancelar.mockReset().mockResolvedValue({ pedido: { ...pedido, estado: 'cancelado' }, idempotente: false });
+    servicio.datosBancarios.mockReset().mockResolvedValue({ banco: 'Banco Ficticio', titular: 'Beneficiario Ficticio', tipo_cuenta: null, numero_cuenta: '1234567890' });
+    servicio.registrarBancaMovil.mockReset().mockResolvedValue({ pedido: { ...pedido, pago: { metodo: 'banca_movil', estado: 'en_verificacion', monto: '12.50' } }, idempotente: false });
     direccionesApi.listar.mockReset().mockResolvedValue([direccion]);
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ datos: [] }), { status: 200 }));
     TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }] });
@@ -58,6 +61,19 @@ describe('TiendaPage · retiro y efectivo', () => {
     return { fixture, pagina };
   }
 
+  async function hastaPago() {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    pagina.carrito.set([{ producto: { id: 1, nombre: 'Producto ficticio', categoria: 'Prueba', presentacion: 'Unidad', precio: 12.5, disponible: true, stock: 2, imagen: '' }, cantidad: 1 }]);
+    await pagina.cotizar();
+    pagina.continuar('retiro');
+    pagina.continuar('pago');
+    fixture.detectChanges();
+    return { fixture, pagina };
+  }
+
   async function seguimiento() {
     const fixture = TestBed.createComponent(TiendaPage);
     fixture.detectChanges();
@@ -68,6 +84,168 @@ describe('TiendaPage · retiro y efectivo', () => {
     fixture.detectChanges();
     return { fixture, pagina };
   }
+
+  it('banca móvil consulta y muestra los datos bancarios, copia la cuenta y ofrece la alternativa manual si falla', async () => {
+    const { fixture, pagina } = await hastaPago();
+    const anterior = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    try {
+      const portapapeles = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: portapapeles } });
+      pagina.seleccionarMetodoPago('banca_movil');
+      await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
+      expect(servicio.datosBancarios).toHaveBeenCalledOnce();
+      expect(pagina.datosBancarios()).toEqual({ banco: 'Banco Ficticio', titular: 'Beneficiario Ficticio', tipo_cuenta: null, numero_cuenta: '1234567890' });
+      fixture.detectChanges();
+      expect((fixture.nativeElement as HTMLElement).textContent).toContain('Banco Ficticio');
+      await pagina.copiarNumeroCuenta();
+      expect(portapapeles).toHaveBeenCalledWith('1234567890');
+      expect(pagina.avisoCopiado()).toBe('Número de cuenta copiado.');
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error('fallo')) } });
+      await pagina.copiarNumeroCuenta();
+      expect(pagina.avisoCopiado()).toContain('Selecciónelo y cópielo manualmente');
+    } finally {
+      if (anterior) Object.defineProperty(navigator, 'clipboard', anterior);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it('si no hay datos bancarios configurados, informa el error y permite seguir con efectivo', async () => {
+    const { pagina } = await hastaPago();
+    servicio.datosBancarios.mockRejectedValueOnce(new PedidoError(404, 'no_encontrado'));
+    pagina.seleccionarMetodoPago('banca_movil');
+    await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
+    expect(pagina.avisoDatosBancarios()).toContain('No hay una cuenta de banca móvil configurada');
+    expect(pagina.datosBancarios()).toBeNull();
+    pagina.seleccionarMetodoPago('efectivo');
+    expect(pagina.bancaMovilLista()).toBe(false);
+  });
+
+  it('selecciona un comprobante válido con vista previa, rechaza tipo o tamaño inválido, y Reemplazar/Quitar liberan la URL anterior', async () => {
+    const { pagina } = await hastaPago();
+    pagina.seleccionarMetodoPago('banca_movil');
+    await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:imagen-1');
+    const revocar = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'comprobante.txt', { type: 'text/plain' })], value: 'x' } } as unknown as Event);
+    expect(pagina.comprobante()).toBeNull();
+    expect(pagina.avisoComprobante()).toContain('JPEG, PNG o PDF');
+    pagina.seleccionarComprobante({ target: { files: [new File([new Uint8Array(6 * 1024 * 1024)], 'grande.png', { type: 'image/png' })], value: 'x' } } as unknown as Event);
+    expect(pagina.comprobante()).toBeNull();
+    pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'comprobante.jpg', { type: 'image/jpeg' })], value: 'x' } } as unknown as Event);
+    expect(pagina.comprobante()?.name).toBe('comprobante.jpg');
+    expect(pagina.previsualizacionComprobante()).toBe('blob:imagen-1');
+    expect(pagina.avisoComprobante()).toBe('');
+    pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'comprobante.pdf', { type: 'application/pdf' })], value: 'x' } } as unknown as Event);
+    expect(revocar).toHaveBeenCalledWith('blob:imagen-1');
+    expect(pagina.previsualizacionComprobante()).toBeNull();
+    expect(pagina.comprobante()?.type).toBe('application/pdf');
+    pagina.quitarComprobante();
+    expect(pagina.comprobante()).toBeNull();
+    expect(pagina.previsualizacionComprobante()).toBeNull();
+  });
+
+  it('Ampliar abre un diálogo accesible con foco y Escape lo cierra devolviendo el foco', async () => {
+    const { fixture, pagina } = await hastaPago();
+    pagina.seleccionarMetodoPago('banca_movil');
+    await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:imagen-2');
+    pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'c.jpg', { type: 'image/jpeg' })], value: 'x' } } as unknown as Event);
+    fixture.detectChanges();
+    const origen = (fixture.nativeElement as HTMLElement).querySelector('button') as HTMLButtonElement;
+    origen.focus();
+    pagina.verAmpliado();
+    fixture.detectChanges();
+    const cerrar = (fixture.nativeElement as HTMLElement).querySelector('[role="dialog"] button') as HTMLButtonElement;
+    await vi.waitFor(() => expect(document.activeElement).toBe(cerrar));
+    cerrar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(pagina.mostrarAmpliado()).toBe(false));
+    await vi.waitFor(() => expect(document.activeElement).toBe(origen));
+  });
+
+  it('Comprar productos permanece deshabilitado hasta reunir referencia y comprobante, y registrar() no envía nada si faltan', async () => {
+    const { fixture, pagina } = await hastaPago();
+    pagina.seleccionarMetodoPago('banca_movil');
+    await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
+    pagina.continuar('revision');
+    await pagina.registrar();
+    expect(servicio.registrarBancaMovil).not.toHaveBeenCalled();
+    expect(servicio.registrar).not.toHaveBeenCalled();
+    expect(pagina.vista()).toBe('revision');
+    fixture.detectChanges();
+    const boton = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((b) => b.textContent?.includes('Comprar productos')) as HTMLButtonElement;
+    expect(boton.disabled).toBe(true);
+  });
+
+  it('con referencia y comprobante, Comprar productos envía FormData con registrarBancaMovil, muestra pago en verificación y limpia el estado tras el éxito', async () => {
+    const { fixture, pagina } = await hastaPago();
+    pagina.seleccionarMetodoPago('banca_movil');
+    await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
+    pagina.referenciaPago.set('REF-200');
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:imagen-3');
+    const archivo = new File(['x'], 'c.jpg', { type: 'image/jpeg' });
+    pagina.seleccionarComprobante({ target: { files: [archivo], value: 'x' } } as unknown as Event);
+    pagina.continuar('revision');
+    fixture.detectChanges();
+    let boton = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((b) => b.textContent?.includes('Comprar productos')) as HTMLButtonElement;
+    expect(boton.disabled).toBe(false);
+    servicio.detalle.mockResolvedValueOnce({ ...detallePropio, pago: { metodo: 'banca_movil', estado: 'en_verificacion', monto: '12.50' } });
+    await pagina.registrar();
+    expect(servicio.registrarBancaMovil).toHaveBeenCalledWith(cotizacion, '', 'REF-200', archivo);
+    expect(pagina.vista()).toBe('exito');
+    expect(pagina.pedido()?.pago?.estado).toBe('en_verificacion');
+    expect(pagina.metodoPago()).toBe('efectivo');
+    expect(pagina.comprobante()).toBeNull();
+    expect(pagina.referenciaPago()).toBe('');
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('en verificación administrativa');
+  });
+
+  it('errores 413, 415, 422 y 503 de banca móvil llevan a resultado incierto sin perder el carrito ni el comprobante seleccionado', async () => {
+    const { pagina } = await hastaPago();
+    pagina.seleccionarMetodoPago('banca_movil');
+    await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
+    pagina.referenciaPago.set('REF-300');
+    const archivo = new File(['x'], 'c.png', { type: 'image/png' });
+    pagina.seleccionarComprobante({ target: { files: [archivo], value: 'x' } } as unknown as Event);
+    pagina.continuar('revision');
+    servicio.registrarBancaMovil.mockRejectedValueOnce(new PedidoError(413, 'archivo_demasiado_grande'));
+    await pagina.registrar();
+    expect(pagina.vista()).toBe('error');
+    expect(pagina.accionError()).toBe('consultar');
+    expect(pagina.avisoCompra()).toContain('comprobante supera');
+    expect(pagina.guardada?.fase).toBe('resultado_desconocido');
+    expect(pagina.carrito().length).toBe(1);
+    expect(pagina.comprobante()).toBe(archivo);
+    expect(pagina.referenciaPago()).toBe('REF-300');
+  });
+
+  it('401 en banca móvil reduce la sesión y exige iniciar sesión de nuevo', async () => {
+    const { pagina } = await hastaPago();
+    pagina.seleccionarMetodoPago('banca_movil');
+    await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
+    pagina.referenciaPago.set('REF-400');
+    pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'c.png', { type: 'image/png' })], value: 'x' } } as unknown as Event);
+    pagina.continuar('revision');
+    servicio.registrarBancaMovil.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
+    await pagina.registrar();
+    expect(pagina.accionError()).toBe('acceso');
+    expect(pagina.vista()).toBe('error');
+  });
+
+  it('una nueva cotización reinicia el método de pago, la referencia y el comprobante previamente seleccionados', async () => {
+    const { pagina } = await hastaPago();
+    pagina.seleccionarMetodoPago('banca_movil');
+    await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
+    pagina.referenciaPago.set('REF-500');
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:imagen-4');
+    pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'c.png', { type: 'image/png' })], value: 'x' } } as unknown as Event);
+    pagina.vista.set('carrito');
+    await pagina.cotizar();
+    expect(pagina.metodoPago()).toBe('efectivo');
+    expect(pagina.referenciaPago()).toBe('');
+    expect(pagina.comprobante()).toBeNull();
+  });
 
   it('lista y pagina pedidos propios con filtros E2, fecha Ecuador y etiqueta preparado sin séptimo estado', async () => {
     const { fixture, pagina } = await seguimiento();
