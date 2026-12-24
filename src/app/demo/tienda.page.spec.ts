@@ -6,6 +6,7 @@ import { SesionService } from '../acceso/sesion.service';
 import { EstadoCompra } from './compra-estado';
 import { DireccionesService } from '../cuenta/direcciones.service';
 import { CarritoService } from './carrito.service';
+import { NotificacionesService, NotificacionError } from './notificaciones.service';
 
 // DOBLES DECLARADOS de E17/E1 y sesión. Las pruebas NO comprueban una integración Backend real.
 const cotizacion = {
@@ -22,6 +23,8 @@ describe('TiendaPage · retiro y efectivo', () => {
   const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn(), cancelar: vi.fn(),
     datosBancarios: vi.fn(), registrarBancaMovil: vi.fn() };
   const direccionesApi = { listar: vi.fn() };
+  const notificacionesApi = { listar: vi.fn(), marcarLeida: vi.fn(), marcarTodas: vi.fn() };
+  const notificacion = { id_notificacion: '6', titulo: 'Pedido nuevo', mensaje: 'Se registró el pedido PED-0006.', tipo: 'pedido_nuevo', leida: false, fecha: '2027-01-16T09:00:00.000Z' };
   const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: true };
   const producto = { id: 1, nombre: 'Producto reciente', categoria: 'Prueba', presentacion: 'Unidad', precio: 0.1, disponible: true, stock: 2, imagen: '' };
   const detallePropio = { ...pedido, modalidad_entrega: 'retiro', subtotal: '12.50', costo_entrega: '0.00', observaciones: null,
@@ -42,8 +45,11 @@ describe('TiendaPage · retiro y efectivo', () => {
     servicio.datosBancarios.mockReset().mockResolvedValue({ banco: 'Banco Ficticio', titular: 'Beneficiario Ficticio', tipo_cuenta: null, numero_cuenta: '1234567890' });
     servicio.registrarBancaMovil.mockReset().mockResolvedValue({ pedido: { ...pedido, pago: { metodo: 'banca_movil', estado: 'en_verificacion', monto: '12.50' } }, idempotente: false });
     direccionesApi.listar.mockReset().mockResolvedValue([direccion]);
+    notificacionesApi.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 }, no_leidas: 0 });
+    notificacionesApi.marcarLeida.mockReset().mockResolvedValue({ notificacion: { ...notificacion, leida: true }, idempotente: false });
+    notificacionesApi.marcarTodas.mockReset().mockResolvedValue({ actualizadas: 1 });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ datos: [] }), { status: 200 }));
-    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }] });
+    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }] });
   });
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
 
@@ -245,6 +251,104 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(pagina.metodoPago()).toBe('efectivo');
     expect(pagina.referenciaPago()).toBe('');
     expect(pagina.comprobante()).toBeNull();
+  });
+
+  it('al abrir la tienda consulta el contador de no leídas sin sondeo en segundo plano', async () => {
+    notificacionesApi.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 1, total: 3 }, no_leidas: 3 });
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.noLeidas()).toBe(3));
+    expect(notificacionesApi.listar).toHaveBeenCalledWith({ limite: 1 });
+    expect(notificacionesApi.listar).toHaveBeenCalledOnce();
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Notificaciones (3)');
+  });
+
+  it('la bandeja lista, filtra por no leídas, pagina y muestra el estado vacío', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    notificacionesApi.listar.mockClear().mockResolvedValue({ datos: [notificacion], paginacion: { pagina: 1, limite: 20, total: 21 }, no_leidas: 5 });
+    pagina.verNotificaciones();
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    expect(notificacionesApi.listar).toHaveBeenCalledWith({ pagina: 1, limite: 20 });
+    expect(pagina.notificaciones()).toEqual([notificacion]);
+    expect(pagina.noLeidas()).toBe(5);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Pedido nuevo');
+    pagina.filtrarNotificaciones('no_leidas');
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    expect(notificacionesApi.listar).toHaveBeenLastCalledWith({ pagina: 1, limite: 20, leida: false });
+    await pagina.cargarNotificaciones(2);
+    expect(notificacionesApi.listar).toHaveBeenLastCalledWith({ pagina: 2, limite: 20, leida: false });
+    notificacionesApi.listar.mockResolvedValueOnce({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 }, no_leidas: 0 });
+    await pagina.cargarNotificaciones(1);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('No hay notificaciones para mostrar.');
+  });
+
+  it('marcar una notificación como leída y marcar todas vuelven a consultar el servidor', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    notificacionesApi.listar.mockClear()
+      .mockResolvedValueOnce({ datos: [notificacion], paginacion: { pagina: 1, limite: 20, total: 1 }, no_leidas: 1 })
+      .mockResolvedValueOnce({ datos: [{ ...notificacion, leida: true }], paginacion: { pagina: 1, limite: 20, total: 1 }, no_leidas: 0 });
+    pagina.verNotificaciones();
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    await pagina.marcarNotificacionLeida('6');
+    expect(notificacionesApi.marcarLeida).toHaveBeenCalledWith('6');
+    expect(notificacionesApi.listar).toHaveBeenCalledTimes(2);
+    expect(pagina.notificaciones()[0].leida).toBe(true);
+    expect(pagina.noLeidas()).toBe(0);
+    notificacionesApi.listar.mockResolvedValueOnce({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 }, no_leidas: 0 });
+    await pagina.marcarTodasNotificacionesLeidas();
+    expect(notificacionesApi.marcarTodas).toHaveBeenCalledOnce();
+    expect(notificacionesApi.listar).toHaveBeenCalledTimes(3);
+  });
+
+  it('401 en la bandeja limpia el estado y envía a acceso; 503 ofrece reintentar', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    const navegar = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    notificacionesApi.listar.mockClear().mockRejectedValueOnce(new NotificacionError(401, 'sesion_no_valida'));
+    pagina.verNotificaciones();
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    expect(pagina.notificaciones()).toEqual([]);
+    expect(pagina.noLeidas()).toBe(0);
+    expect(navegar).toHaveBeenCalledWith('/acceso');
+    notificacionesApi.listar.mockRejectedValueOnce(new NotificacionError(503, 'no_disponible'));
+    pagina.verNotificaciones();
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    expect(pagina.avisoNotificaciones()).toContain('no está disponible');
+    fixture.detectChanges();
+    const reintentar = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((b) => b.textContent === 'Reintentar');
+    expect(reintentar).toBeDefined();
+    notificacionesApi.listar.mockResolvedValueOnce({ datos: [notificacion], paginacion: { pagina: 1, limite: 20, total: 1 }, no_leidas: 1 });
+    reintentar?.click();
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    expect(pagina.notificaciones()).toEqual([notificacion]);
+  });
+
+  it('cerrar sesión limpia el estado de la bandeja', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    notificacionesApi.listar.mockClear().mockResolvedValue({ datos: [notificacion], paginacion: { pagina: 1, limite: 20, total: 1 }, no_leidas: 1 });
+    pagina.verNotificaciones();
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    expect(pagina.noLeidas()).toBe(1);
+    await pagina.cerrarSesion();
+    expect(pagina.notificaciones()).toEqual([]);
+    expect(pagina.noLeidas()).toBe(0);
+    expect(pagina.filtroNotificaciones()).toBe('todas');
   });
 
   it('lista y pagina pedidos propios con filtros E2, fecha Ecuador y etiqueta preparado sin séptimo estado', async () => {

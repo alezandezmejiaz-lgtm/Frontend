@@ -7,6 +7,7 @@ import { PedidosService, PedidoError, type Cotizacion, type DatosBancarios, type
 import { apiUrl, imagenBackendUrl } from './api-base';
 import { DireccionError, DireccionesService, type Direccion } from '../cuenta/direcciones.service';
 import { CarritoService } from './carrito.service';
+import { NotificacionesService, NotificacionError, type Notificacion } from './notificaciones.service';
 
 interface Producto {
   id: number;
@@ -33,6 +34,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private readonly direccionesApi = inject(DireccionesService);
   private readonly compra = inject(EstadoCompra);
   private readonly carritoLocal = inject(CarritoService);
+  private readonly notificacionesApi = inject(NotificacionesService);
   private readonly injector = inject(Injector);
   private readonly botonCancelarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonCancelarCierre');
   private readonly botonConfirmarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonConfirmarCierre');
@@ -46,7 +48,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly mensaje = signal('');
   readonly productos = signal<Producto[]>([]);
   readonly categoria = signal('Todas');
-  readonly vista = signal<'catalogo' | 'carrito' | 'seguimiento' | 'resumen' | 'retiro' | 'domicilio' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
+  readonly vista = signal<'catalogo' | 'carrito' | 'seguimiento' | 'notificaciones' | 'resumen' | 'retiro' | 'domicilio' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
   readonly cotizacion = signal<Cotizacion | null>(null);
   readonly pedido = signal<Pedido | null>(null);
   readonly idempotente = signal(false);
@@ -92,6 +94,14 @@ export class TiendaPage implements OnInit, OnDestroy {
     return referencia.length >= 1 && [...referencia].length <= 100 && !/[\p{Cc}]/u.test(referencia);
   });
   readonly bancaMovilLista = computed(() => this.referenciaValida() && this.comprobante() !== null);
+  readonly notificaciones = signal<Notificacion[]>([]);
+  readonly paginaNotificaciones = signal({ pagina: 1, limite: 20, total: 0 });
+  readonly filtroNotificaciones = signal<'todas' | 'no_leidas'>('todas');
+  readonly cargandoNotificaciones = signal(false);
+  readonly avisoNotificaciones = signal('');
+  readonly noLeidas = signal(0);
+  readonly marcandoNotificacion = signal<string | null>(null);
+  readonly marcandoTodasNotificaciones = signal(false);
   readonly comprobandoReciente = signal(false);
   readonly vigencia = computed(() => {
     const segundos = this.segundos();
@@ -131,6 +141,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private consultaPedidos = 0;
   private consultaDetalle = 0;
   private consultaDatosBancarios = 0;
+  private consultaNotificaciones = 0;
   private origenAmpliar: HTMLElement | null = null;
   guardada: CompraGuardada | null = null;
 
@@ -143,6 +154,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     const sujeto = this.sesion.sujeto;
     this.sujetoCompra = sujeto;
     void this.cargar();
+    if (sujeto) void this.cargarContadorNoLeidas();
     if (sujeto) {
       try {
         this.compra.vincular(sujeto);
@@ -164,6 +176,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.consultaPedidos++;
     this.consultaDetalle++;
     this.consultaDatosBancarios++;
+    this.consultaNotificaciones++;
     if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
     if (this.reloj) clearInterval(this.reloj);
   }
@@ -241,6 +254,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.guardada = null;
     this.pedido.set(null);
     this.limpiarCarritoFinalizado();
+    this.reiniciarNotificaciones();
     await this.sesion.cerrar();
     await this.router.navigateByUrl('/acceso');
   }
@@ -505,6 +519,104 @@ export class TiendaPage implements OnInit, OnDestroy {
       evento.preventDefault();
       this.cerrarAmpliado();
     }
+  }
+
+  async cargarContadorNoLeidas(): Promise<void> {
+    const actual = ++this.consultaNotificaciones;
+    const sujeto = this.sesion.sujeto;
+    try {
+      const respuesta = await this.notificacionesApi.listar({ limite: 1 });
+      if (actual !== this.consultaNotificaciones || sujeto !== this.sesion.sujeto) return;
+      this.noLeidas.set(respuesta.no_leidas);
+    } catch {}
+  }
+
+  verNotificaciones(): void {
+    if (this.procesando() || this.confirmarCierre()) return;
+    this.vista.set('notificaciones');
+    void this.cargarNotificaciones(1);
+  }
+
+  filtrarNotificaciones(filtro: 'todas' | 'no_leidas'): void {
+    if (this.filtroNotificaciones() === filtro) return;
+    this.filtroNotificaciones.set(filtro);
+    void this.cargarNotificaciones(1);
+  }
+
+  async cargarNotificaciones(pagina = 1): Promise<void> {
+    if (this.cargandoNotificaciones() || pagina < 1) return;
+    const actual = ++this.consultaNotificaciones;
+    const sujeto = this.sesion.sujeto;
+    this.notificaciones.set([]);
+    this.avisoNotificaciones.set('');
+    this.cargandoNotificaciones.set(true);
+    try {
+      const respuesta = await this.notificacionesApi.listar({ pagina, limite: 20,
+        ...(this.filtroNotificaciones() === 'no_leidas' ? { leida: false } : {}) });
+      if (actual !== this.consultaNotificaciones || sujeto !== this.sesion.sujeto) return;
+      this.notificaciones.set(respuesta.datos);
+      this.paginaNotificaciones.set(respuesta.paginacion);
+      this.noLeidas.set(respuesta.no_leidas);
+    } catch (error) {
+      if (actual !== this.consultaNotificaciones) return;
+      this.errorNotificaciones(error);
+    } finally {
+      if (actual === this.consultaNotificaciones) this.cargandoNotificaciones.set(false);
+    }
+  }
+
+  async marcarNotificacionLeida(id: string): Promise<void> {
+    if (this.marcandoNotificacion() || this.marcandoTodasNotificaciones()) return;
+    const sujeto = this.sesion.sujeto;
+    this.marcandoNotificacion.set(id);
+    this.avisoNotificaciones.set('');
+    try {
+      await this.notificacionesApi.marcarLeida(id);
+      if (sujeto !== this.sesion.sujeto) return;
+      await this.cargarNotificaciones(this.paginaNotificaciones().pagina);
+    } catch (error) { this.errorNotificaciones(error); }
+    finally { this.marcandoNotificacion.set(null); }
+  }
+
+  async marcarTodasNotificacionesLeidas(): Promise<void> {
+    if (this.marcandoNotificacion() || this.marcandoTodasNotificaciones()) return;
+    const sujeto = this.sesion.sujeto;
+    this.marcandoTodasNotificaciones.set(true);
+    this.avisoNotificaciones.set('');
+    try {
+      await this.notificacionesApi.marcarTodas();
+      if (sujeto !== this.sesion.sujeto) return;
+      await this.cargarNotificaciones(this.paginaNotificaciones().pagina);
+    } catch (error) { this.errorNotificaciones(error); }
+    finally { this.marcandoTodasNotificaciones.set(false); }
+  }
+
+  private errorNotificaciones(error: unknown): void {
+    if (error instanceof NotificacionError && (error.estado === 401 || error.codigo === 'sesion_reemplazada')) {
+      this.reiniciarNotificaciones();
+      this.avisoNotificaciones.set('La sesión cambió o caducó. Inicie sesión para ver sus notificaciones.');
+      void this.router.navigateByUrl('/acceso');
+      return;
+    }
+    this.avisoNotificaciones.set(error instanceof NotificacionError && error.estado === 503
+      ? 'El servicio no está disponible. Reintente la consulta.'
+      : error instanceof NotificacionError && error.estado === 404
+      ? 'No se encontró la notificación solicitada.'
+      : error instanceof NotificacionError && error.estado === 400
+      ? 'La solicitud no es válida.'
+      : 'No se pudieron consultar las notificaciones. Inténtelo más tarde.');
+  }
+
+  private reiniciarNotificaciones(): void {
+    this.consultaNotificaciones++;
+    this.notificaciones.set([]);
+    this.paginaNotificaciones.set({ pagina: 1, limite: 20, total: 0 });
+    this.filtroNotificaciones.set('todas');
+    this.cargandoNotificaciones.set(false);
+    this.avisoNotificaciones.set('');
+    this.noLeidas.set(0);
+    this.marcandoNotificacion.set(null);
+    this.marcandoTodasNotificaciones.set(false);
   }
 
   /** Pulsar de nuevo el orden activo vuelve al orden original. */
@@ -876,6 +988,7 @@ export class TiendaPage implements OnInit, OnDestroy {
       this.carrito.set([]);
       this.identidadRevisada = false;
       this.reiniciarPagoBancaMovil();
+      this.reiniciarNotificaciones();
       this.vista.set('catalogo');
       this.avisoReciente.set('La sesión cambió. Consulta tus pedidos antes de iniciar otra compra.');
       return;

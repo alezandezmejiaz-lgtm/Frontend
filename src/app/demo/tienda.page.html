@@ -5,6 +5,7 @@
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCatalogo()">Catálogo</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCarrito()">Carrito ({{ unidades() }})</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre() || cancelandoPedido() || guardada?.fase === 'enviando' || guardada?.fase === 'resultado_desconocido'" (click)="verSeguimiento()">Mis pedidos</button>
+      <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verNotificaciones()">Notificaciones ({{ noLeidas() }})</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCuenta()">Mi cuenta</button>
       <button #botonCerrarSesion type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="cerrarSesion()">Cerrar sesión</button>
     </header>
@@ -219,6 +220,46 @@
           {{ comprobandoReciente() ? 'Revisando pedidos propios…' : procesando() ? 'Cotizando…' : modalidad() === 'domicilio' ? 'Cotizar domicilio' : 'Cotizar retiro en el local' }}
         </button>
       }
+    } @else if (vista() === 'notificaciones') {
+      <section class="compra" aria-labelledby="titulo-notificaciones">
+        <h1 id="titulo-notificaciones">Notificaciones</h1>
+        <nav aria-label="Filtro de notificaciones">
+          <button type="button" class="chip" [class.activa]="filtroNotificaciones() === 'todas'" [attr.aria-pressed]="filtroNotificaciones() === 'todas'" [disabled]="cargandoNotificaciones()" (click)="filtrarNotificaciones('todas')">Todas</button>
+          <button type="button" class="chip" [class.activa]="filtroNotificaciones() === 'no_leidas'" [attr.aria-pressed]="filtroNotificaciones() === 'no_leidas'" [disabled]="cargandoNotificaciones()" (click)="filtrarNotificaciones('no_leidas')">No leídas</button>
+        </nav>
+        <button type="button" [disabled]="cargandoNotificaciones() || marcandoTodasNotificaciones() || marcandoNotificacion() !== null" (click)="marcarTodasNotificacionesLeidas()">
+          {{ marcandoTodasNotificaciones() ? 'Marcando todas…' : 'Marcar todas como leídas' }}
+        </button>
+        @if (cargandoNotificaciones()) { <p role="status">Cargando notificaciones…</p> }
+        @if (avisoNotificaciones()) {
+          <p role="alert">{{ avisoNotificaciones() }}</p>
+          @if (avisoNotificaciones().includes('servicio no está disponible')) {
+            <button type="button" class="enlace" [disabled]="cargandoNotificaciones()" (click)="cargarNotificaciones(paginaNotificaciones().pagina)">Reintentar</button>
+          }
+        }
+        @if (!cargandoNotificaciones() && !avisoNotificaciones() && !notificaciones().length) {
+          <p role="status">No hay notificaciones para mostrar.</p>
+        }
+        @for (item of notificaciones(); track item.id_notificacion) {
+          <article class="linea">
+            <h2>{{ item.titulo }}</h2>
+            <p>{{ item.mensaje }}</p>
+            <p>{{ item.fecha }} · {{ item.leida ? 'Leída' : 'No leída' }}</p>
+            @if (!item.leida) {
+              <button type="button" [disabled]="marcandoNotificacion() !== null || marcandoTodasNotificaciones()" (click)="marcarNotificacionLeida(item.id_notificacion)">
+                {{ marcandoNotificacion() === item.id_notificacion ? 'Marcando…' : 'Marcar como leída' }}
+              </button>
+            }
+          </article>
+        }
+        @if (notificaciones().length) {
+          <p role="status">{{ paginaNotificaciones().total }} notificaciones · página {{ paginaNotificaciones().pagina }}</p>
+          <nav aria-label="Páginas de notificaciones">
+            <button type="button" [disabled]="cargandoNotificaciones() || paginaNotificaciones().pagina <= 1" (click)="cargarNotificaciones(paginaNotificaciones().pagina - 1)">Anterior</button>
+            <button type="button" [disabled]="cargandoNotificaciones() || paginaNotificaciones().pagina * paginaNotificaciones().limite >= paginaNotificaciones().total" (click)="cargarNotificaciones(paginaNotificaciones().pagina + 1)">Siguiente</button>
+          </nav>
+        }
+      </section>
     } @else {
       <section class="compra" [attr.aria-label]="cotizacion()?.modalidad_entrega === 'domicilio' ? 'Registro de pedido a domicilio' : 'Registro de pedido para retiro'">
         @switch (vista()) {
