@@ -17,14 +17,18 @@
     @if (avisoCarrito()) { <p class="advertencia" role="status" aria-live="polite">{{ avisoCarrito() }}</p> }
 
     @if (vista() === 'catalogo') {
-      <form (submit)="$event.preventDefault(); cargar(buscador.value)">
-        <input #buscador type="search" placeholder="Buscar productos" aria-label="Buscar productos" />
+      <form (submit)="$event.preventDefault(); buscarInmediato(buscador.value)">
+        <input #buscador type="search" placeholder="Buscar productos" aria-label="Buscar productos" maxlength="40" (input)="buscarConRebote(buscador.value)" />
         <button type="submit">Buscar</button>
       </form>
+      @if (avisoCategorias()) { <p class="advertencia" role="status">{{ avisoCategorias() }}</p> }
       <nav aria-label="Categorías">
-        @for (c of categorias(); track c) {
-          <button type="button" class="chip" [class.activa]="categoria() === c" (click)="categoria.set(c)">
-            {{ c }}
+        <button type="button" class="chip" [class.activa]="categoriaId() === null" (click)="seleccionarCategoriaPublica(null)">
+          Todas
+        </button>
+        @for (c of categoriasPublicas(); track c.id_categoria) {
+          <button type="button" class="chip" [class.activa]="categoriaId() === c.id_categoria" (click)="seleccionarCategoriaPublica(c.id_categoria)">
+            {{ c.nombre }}
           </button>
         }
       </nav>
@@ -35,7 +39,7 @@
           class="chip"
           [class.activa]="soloDisponibles()"
           [attr.aria-pressed]="soloDisponibles()"
-          (click)="soloDisponibles.set(!soloDisponibles())"
+          (click)="alternarSoloDisponibles()"
         >
           Solo disponibles
         </button>
@@ -65,18 +69,22 @@
         @case ('error') {
           <div class="error" role="alert">
             <p>{{ mensaje() }}</p>
-            <button type="button" (click)="cargar('')">Reintentar</button>
+            <button type="button" (click)="cargar()">Reintentar</button>
           </div>
         }
         @default {
-          @if (visibles().length === 0) {
+          @if (productos().length === 0) {
             <p role="status">No existen resultados.</p>
           }
           <section class="rejilla">
-            @for (p of visibles(); track p.id) {
+            @for (p of productos(); track p.id) {
               <article>
-                <img [src]="imagenDe(p)" [alt]="p.nombre" />
-                <h2>{{ p.nombre }}</h2>
+                @if (imagenDe(p); as url) {
+                  <img [src]="url" [alt]="p.nombre" />
+                } @else {
+                  <p class="marcador-imagen">Sin imagen disponible</p>
+                }
+                <h2><button type="button" class="enlace" (click)="verDetalleProducto(p.id)">{{ p.nombre }}</button></h2>
                 <p>{{ p.categoria }} · {{ p.presentacion }}</p>
                 <strong>USD {{ p.precio.toFixed(2) }}</strong>
                 <button
@@ -89,8 +97,40 @@
               </article>
             }
           </section>
+          @if (productos().length > 0 && productos().length < totalCatalogo()) {
+            <button type="button" (click)="verMasProductos()">Ver más</button>
+          }
         }
       }
+    } @else if (vista() === 'detalle') {
+      <section class="compra" aria-labelledby="titulo-detalle-producto">
+        <button type="button" class="enlace" (click)="volverDelDetalle()">Volver al catálogo</button>
+        <h1 #tituloDetalleProducto id="titulo-detalle-producto" tabindex="-1">Detalle del producto</h1>
+        @if (cargandoDetalleProducto()) { <p role="status">Cargando producto…</p> }
+        @if (avisoDetalleProducto()) {
+          <p role="alert">{{ avisoDetalleProducto() }}</p>
+          @if (avisoDetalleProducto() !== 'Producto no encontrado.') {
+            <button type="button" [disabled]="cargandoDetalleProducto()" (click)="cargarDetalleProducto(ultimoIdDetalle)">Reintentar</button>
+          }
+        }
+        @if (detalleProducto(); as p) {
+          @if (imagenDe(p); as url) {
+            <img [src]="url" [alt]="p.nombre" />
+          } @else {
+            <p class="marcador-imagen">Sin imagen disponible</p>
+          }
+          <h2>{{ p.nombre }}</h2>
+          @if (p.marca) { <p>Marca: {{ p.marca }}</p> }
+          @if (p.presentacion) { <p>Presentación: {{ p.presentacion }}</p> }
+          <p>Categoría: {{ p.categoria }}</p>
+          @if (p.descripcion) { <p>{{ p.descripcion }}</p> }
+          <strong>USD {{ p.precio.toFixed(2) }}</strong>
+          <p>{{ p.disponible ? 'Disponible' : 'Agotado' }}</p>
+          <button type="button" [disabled]="!p.disponible || cantidadDe(p.id) >= p.stock" (click)="cambiar(p, 1)">
+            {{ p.disponible ? 'Agregar al carrito' : 'Agotado' }}
+          </button>
+        }
+      </section>
     } @else if (vista() === 'seguimiento') {
       <section class="compra" aria-labelledby="titulo-seguimiento">
         <h1 id="titulo-seguimiento">Seguimiento e historial de pedidos</h1>

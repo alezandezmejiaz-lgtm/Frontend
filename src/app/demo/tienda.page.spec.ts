@@ -7,6 +7,7 @@ import { EstadoCompra } from './compra-estado';
 import { DireccionesService } from '../cuenta/direcciones.service';
 import { CarritoService } from './carrito.service';
 import { NotificacionesService, NotificacionError } from './notificaciones.service';
+import { CatalogoPublicoService, CatalogoError, type ProductoPublico } from './catalogo-publico.service';
 
 // DOBLES DECLARADOS de E17/E1 y sesión. Las pruebas NO comprueban una integración Backend real.
 const cotizacion = {
@@ -24,9 +25,12 @@ describe('TiendaPage · retiro y efectivo', () => {
     datosBancarios: vi.fn(), registrarBancaMovil: vi.fn() };
   const direccionesApi = { listar: vi.fn() };
   const notificacionesApi = { listar: vi.fn(), marcarLeida: vi.fn(), marcarTodas: vi.fn() };
+  const catalogoApi = { listarCategorias: vi.fn(), listarProductos: vi.fn(), obtenerProducto: vi.fn() };
   const notificacion = { id_notificacion: '6', titulo: 'Pedido nuevo', mensaje: 'Se registró el pedido PED-0006.', tipo: 'pedido_nuevo', leida: false, fecha: '2027-01-16T09:00:00.000Z' };
   const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: true };
-  const producto = { id: 1, nombre: 'Producto reciente', categoria: 'Prueba', presentacion: 'Unidad', precio: 0.1, disponible: true, stock: 2, imagen: '' };
+  const producto = { id: 1, nombre: 'Producto reciente', marca: null, descripcion: null, categoria: 'Prueba', idCategoria: '9', presentacion: 'Unidad', precio: 0.1, disponible: true, stock: 2, imagenUrl: null };
+  const productoPublico: ProductoPublico = { id_producto: '1', nombre: 'Producto reciente', marca: null, descripcion: null,
+    categoria: 'Prueba', id_categoria: '9', presentacion: 'Unidad', precio: '0.10', imagen_url: null, disponible: true, stock_maximo_compra: 2 };
   const detallePropio = { ...pedido, modalidad_entrega: 'retiro', subtotal: '12.50', costo_entrega: '0.00', observaciones: null,
     detalles: [{ id_producto: '1', nombre: 'Producto ficticio', cantidad: 1, precio_unitario: '12.50', subtotal: '12.50' }],
     pago: { metodo: 'efectivo', estado: 'pendiente', monto: '12.50' },
@@ -48,8 +52,10 @@ describe('TiendaPage · retiro y efectivo', () => {
     notificacionesApi.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 }, no_leidas: 0 });
     notificacionesApi.marcarLeida.mockReset().mockResolvedValue({ notificacion: { ...notificacion, leida: true }, idempotente: false });
     notificacionesApi.marcarTodas.mockReset().mockResolvedValue({ actualizadas: 1 });
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ datos: [] }), { status: 200 }));
-    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }] });
+    catalogoApi.listarCategorias.mockReset().mockResolvedValue([]);
+    catalogoApi.listarProductos.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
+    catalogoApi.obtenerProducto.mockReset().mockResolvedValue(productoPublico);
+    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }] });
   });
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
 
@@ -58,7 +64,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     fixture.detectChanges();
     const pagina = fixture.componentInstance;
     await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
-    pagina.carrito.set([{ producto: { id: 1, nombre: 'Producto ficticio', categoria: 'Prueba', presentacion: 'Unidad', precio: 12.5, disponible: true, stock: 2, imagen: '' }, cantidad: 1 }]);
+    pagina.carrito.set([{ producto: { id: 1, nombre: 'Producto ficticio', marca: null, descripcion: null, categoria: 'Prueba', idCategoria: '9', presentacion: 'Unidad', precio: 12.5, disponible: true, stock: 2, imagenUrl: null }, cantidad: 1 }]);
     await pagina.cotizar();
     pagina.continuar('retiro');
     pagina.continuar('pago');
@@ -72,7 +78,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     fixture.detectChanges();
     const pagina = fixture.componentInstance;
     await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
-    pagina.carrito.set([{ producto: { id: 1, nombre: 'Producto ficticio', categoria: 'Prueba', presentacion: 'Unidad', precio: 12.5, disponible: true, stock: 2, imagen: '' }, cantidad: 1 }]);
+    pagina.carrito.set([{ producto: { id: 1, nombre: 'Producto ficticio', marca: null, descripcion: null, categoria: 'Prueba', idCategoria: '9', presentacion: 'Unidad', precio: 12.5, disponible: true, stock: 2, imagenUrl: null }, cantidad: 1 }]);
     await pagina.cotizar();
     pagina.continuar('retiro');
     pagina.continuar('pago');
@@ -459,36 +465,38 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(navegar).toHaveBeenCalledWith('/acceso');
   });
 
-  it('recupera con precio y stock actuales del catálogo completo, avisa y persiste sin renovar la fecha', async () => {
+  it('recupera el carrito revisando cada línea con el servidor, avisa y persiste sin renovar la fecha', async () => {
     const local = TestBed.inject(CarritoService);
     const fecha = Date.now() - 60_000;
     local.guardar('1', [{ id_producto: 1, cantidad: 5 }, { id_producto: 2, cantidad: 1 }], fecha);
-    vi.mocked(globalThis.fetch).mockResolvedValue(new Response(JSON.stringify({ datos: [producto] }), { status: 200 }));
+    catalogoApi.obtenerProducto.mockReset().mockImplementation(async (id: string) => {
+      if (id === '1') return productoPublico;
+      throw new CatalogoError(404, 'no_encontrado');
+    });
     const fixture = TestBed.createComponent(TiendaPage);
     fixture.detectChanges();
     const pagina = fixture.componentInstance;
-    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    await vi.waitFor(() => expect(pagina.avisoCarrito()).toContain('ajustaron'));
     expect(pagina.carrito()).toEqual([{ producto, cantidad: 2 }]);
     expect(pagina.subtotal()).toBe(0.2);
-    expect(pagina.avisoCarrito()).toContain('ajustaron');
     expect(local.leer('1')).toEqual({ lineas: [{ id_producto: 1, cantidad: 2 }], modificado_en: fecha, aviso: '' });
+    expect(catalogoApi.obtenerProducto).toHaveBeenCalledWith('1');
+    expect(catalogoApi.obtenerProducto).toHaveBeenCalledWith('2');
     pagina.vista.set('carrito');
     fixture.detectChanges();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Subtotal orientativo: USD 0.20');
   });
 
-  it('una búsqueda parcial no retira productos ausentes; una carga completa sí los retira', async () => {
-    vi.mocked(globalThis.fetch).mockImplementation(async () => new Response(JSON.stringify({ datos: [] }), { status: 200 }));
+  it('abrir el carrito revalida cada línea con el servidor y retira las agotadas o inexistentes', async () => {
     const fixture = TestBed.createComponent(TiendaPage);
     fixture.detectChanges();
     const pagina = fixture.componentInstance;
     await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
     pagina.cambiar(producto, 1);
     expect(TestBed.inject(CarritoService).leer('1').lineas).toEqual([{ id_producto: 1, cantidad: 1 }]);
-    await pagina.cargar('sin coincidencias');
-    expect(pagina.carrito()).toHaveLength(1);
-    await pagina.cargar('');
-    expect(pagina.carrito()).toEqual([]);
+    catalogoApi.obtenerProducto.mockReset().mockRejectedValue(new CatalogoError(404, 'no_encontrado'));
+    pagina.verCarrito();
+    await vi.waitFor(() => expect(pagina.carrito()).toEqual([]));
     expect(TestBed.inject(CarritoService).leer('1').lineas).toEqual([]);
     expect(pagina.avisoCarrito()).toContain('ajustaron');
   });
@@ -497,13 +505,13 @@ describe('TiendaPage · retiro y efectivo', () => {
     const local = TestBed.inject(CarritoService);
     const inicio = Date.now() - 24 * 60 * 60 * 1000 + 1_000;
     local.guardar('1', [{ id_producto: 1, cantidad: 2 }], inicio);
-    vi.mocked(globalThis.fetch).mockResolvedValue(new Response(JSON.stringify({ datos: [producto] }), { status: 200 }));
+    catalogoApi.obtenerProducto.mockReset().mockResolvedValue(productoPublico);
     const fixture = TestBed.createComponent(TiendaPage);
     fixture.detectChanges();
     const pagina = fixture.componentInstance;
     await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
     await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
-    expect(pagina.carrito()).toHaveLength(1);
+    await vi.waitFor(() => expect(pagina.carrito()).toHaveLength(1));
     vi.spyOn(Date, 'now').mockReturnValue(inicio + 24 * 60 * 60 * 1000);
     await pagina.cotizar();
     expect(servicio.cotizar).not.toHaveBeenCalled();
@@ -511,6 +519,132 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(local.leer('1').lineas).toEqual([]);
     pagina.cambiar(producto, 1);
     expect(local.leer('1').lineas).toEqual([{ id_producto: 1, cantidad: 1 }]);
+  });
+
+  it('carga categorías como chips desde /api/categorias y filtra productos por id_categoria en el servidor', async () => {
+    const categoriaVinos = { id_categoria: '9', nombre: 'Vinos', descripcion: null, imagen_url: null };
+    catalogoApi.listarCategorias.mockReset().mockResolvedValue([categoriaVinos]);
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.categoriasPublicas()).toEqual([categoriaVinos]));
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Vinos');
+    catalogoApi.listarProductos.mockClear().mockResolvedValue({ datos: [productoPublico], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    pagina.seleccionarCategoriaPublica('9');
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ categoria: '9', pagina: 1, limite: 20 });
+    expect(pagina.productos()).toEqual([producto]);
+  });
+
+  it('la búsqueda tiene anti-rebote y cancela respuestas obsoletas', async () => {
+    vi.useFakeTimers();
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    catalogoApi.listarProductos.mockClear();
+    pagina.buscarConRebote('ro');
+    pagina.buscarConRebote('ron');
+    await vi.advanceTimersByTimeAsync(349);
+    expect(catalogoApi.listarProductos).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(catalogoApi.listarProductos).toHaveBeenCalledTimes(1);
+    expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ q: 'ron', pagina: 1, limite: 20 });
+    vi.useRealTimers();
+    let resolverLenta!: (valor: { datos: ProductoPublico[]; paginacion: { pagina: number; limite: number; total: number } }) => void;
+    catalogoApi.listarProductos.mockClear()
+      .mockReturnValueOnce(new Promise((resolve) => { resolverLenta = resolve; }))
+      .mockResolvedValueOnce({ datos: [productoPublico], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    pagina.buscarInmediato('vino');
+    pagina.buscarInmediato('ron');
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    resolverLenta({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
+    await Promise.resolve();
+    expect(pagina.productos()).toEqual([producto]);
+  });
+
+  it('disponible y orden se envían como parámetros del servidor', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    catalogoApi.listarProductos.mockClear().mockResolvedValue({ datos: [productoPublico], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    pagina.alternarSoloDisponibles();
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ disponible: true, pagina: 1, limite: 20 });
+    pagina.ordenar('precio-asc');
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ disponible: true, orden: 'precio_asc', pagina: 1, limite: 20 });
+    pagina.ordenar('precio-asc');
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    expect(catalogoApi.listarProductos).toHaveBeenLastCalledWith({ disponible: true, pagina: 1, limite: 20 });
+  });
+
+  it('«Ver más» añade la siguiente página sin reemplazar la ya cargada', async () => {
+    catalogoApi.listarProductos.mockReset().mockResolvedValue({ datos: [productoPublico], paginacion: { pagina: 1, limite: 20, total: 2 } });
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    expect(pagina.productos()).toEqual([producto]);
+    const segundo = { ...productoPublico, id_producto: '2' };
+    catalogoApi.listarProductos.mockResolvedValueOnce({ datos: [segundo], paginacion: { pagina: 2, limite: 20, total: 2 } });
+    pagina.verMasProductos();
+    await vi.waitFor(() => expect(pagina.productos()).toHaveLength(2));
+    expect(catalogoApi.listarProductos).toHaveBeenLastCalledWith({ pagina: 2, limite: 20 });
+    expect(pagina.productos()[1].id).toBe(2);
+  });
+
+  it('muestra cargando, vacío diferenciado del error, y Reintentar tras un fallo del servidor', async () => {
+    catalogoApi.listarProductos.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.estado()).toBe('cargando');
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('No existen resultados.');
+    catalogoApi.listarProductos.mockRejectedValueOnce(new CatalogoError(503, 'no_disponible'));
+    await pagina.cargar();
+    expect(pagina.estado()).toBe('error');
+    fixture.detectChanges();
+    const reintentar = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((b) => b.textContent === 'Reintentar');
+    catalogoApi.listarProductos.mockResolvedValueOnce({ datos: [productoPublico], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    reintentar?.click();
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    expect(pagina.productos()).toEqual([producto]);
+  });
+
+  it('el detalle de producto carga, limita Agregar al carrito a stock_maximo_compra, y 404 muestra Producto no encontrado', async () => {
+    catalogoApi.listarProductos.mockReset().mockResolvedValue({ datos: [productoPublico], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    const origen = (fixture.nativeElement as HTMLElement).querySelector('header button') as HTMLButtonElement;
+    origen.focus();
+    pagina.verDetalleProducto(1);
+    await vi.waitFor(() => expect(pagina.cargandoDetalleProducto()).toBe(false));
+    expect(pagina.detalleProducto()).toEqual(producto);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('titulo-detalle-producto'));
+    const comprar = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((b) => b.textContent?.includes('Agregar al carrito')) as HTMLButtonElement;
+    expect(comprar.disabled).toBe(false);
+    comprar.click();
+    comprar.click();
+    fixture.detectChanges();
+    expect(pagina.cantidadDe(1)).toBe(2);
+    expect(comprar.disabled).toBe(true);
+    pagina.volverDelDetalle();
+    await vi.waitFor(() => expect(document.activeElement).toBe(origen));
+    expect(pagina.vista()).toBe('catalogo');
+    expect(pagina.productos()).toEqual([producto]);
+    catalogoApi.obtenerProducto.mockReset().mockRejectedValueOnce(new CatalogoError(404, 'no_encontrado'));
+    pagina.verDetalleProducto(99);
+    await vi.waitFor(() => expect(pagina.avisoDetalleProducto()).toBe('Producto no encontrado.'));
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Producto no encontrado.');
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('Reintentar');
   });
 
   it('E1 confirmado limpia el carrito; un resultado incierto conserva las líneas y la cotización en memoria', async () => {
@@ -688,7 +822,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     servicio.registrar.mockRejectedValueOnce(new PedidoError(409, 'producto_no_disponible'));
     await pagina.registrar();
     expect(pagina.guardada?.fase).toBe('resultado_desconocido');
-    pagina.carrito.set([{ producto: { id: 1, nombre: 'Producto ficticio', categoria: 'Prueba', presentacion: 'Unidad', precio: 12.5, disponible: true, stock: 2, imagen: '' }, cantidad: 2 }]);
+    pagina.carrito.set([{ producto: { id: 1, nombre: 'Producto ficticio', marca: null, descripcion: null, categoria: 'Prueba', idCategoria: '9', presentacion: 'Unidad', precio: 12.5, disponible: true, stock: 2, imagenUrl: null }, cantidad: 2 }]);
     await pagina.cotizar();
     expect(servicio.cotizar).toHaveBeenCalledTimes(1);
     expect(pagina.vista()).toBe('incierto');
