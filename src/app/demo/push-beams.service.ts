@@ -28,6 +28,15 @@ export interface ClientePush {
 }
 export interface SdkPush { Client: new (opciones: { instanceId: string }) => ClientePush; }
 
+export interface ManejadorPushAndroid { remove(): Promise<void>; }
+export interface PluginPushAndroid {
+  checkPermissions(): Promise<{ receive: string }>;
+  requestPermissions(): Promise<{ receive: string }>;
+  register(): Promise<void>;
+  unregister(): Promise<void>;
+  addListener(evento: 'registration' | 'registrationError', respuesta: (dato: unknown) => void): Promise<ManejadorPushAndroid>;
+}
+
 export const PUSH_BEAMS_INSTANCE_ID = new InjectionToken<string>('PUSH_BEAMS_INSTANCE_ID', {
   providedIn: 'root', factory: () => environment.pushBeamsInstanceId,
 });
@@ -36,6 +45,13 @@ export const PUSH_BEAMS_NATIVO = new InjectionToken<boolean>('PUSH_BEAMS_NATIVO'
 });
 export const PUSH_BEAMS_SDK = new InjectionToken<() => Promise<SdkPush>>('PUSH_BEAMS_SDK', {
   providedIn: 'root', factory: () => () => import('@pusher/push-notifications-web'),
+});
+export const PUSH_ANDROID_PLATAFORMA = new InjectionToken<() => boolean>('PUSH_ANDROID_PLATAFORMA', {
+  providedIn: 'root', factory: () => () => Capacitor.getPlatform() === 'android',
+});
+export const PUSH_ANDROID_PLUGIN = new InjectionToken<() => Promise<PluginPushAndroid>>('PUSH_ANDROID_PLUGIN', {
+  providedIn: 'root',
+  factory: () => async () => (await import('@capacitor/push-notifications')).PushNotifications as unknown as PluginPushAndroid,
 });
 export const PUSH_BEAMS_COMPATIBLE = new InjectionToken<() => boolean>('PUSH_BEAMS_COMPATIBLE', {
   providedIn: 'root', factory: () => navegadorCompatible,
@@ -138,11 +154,91 @@ export class ProveedorPushWeb implements ProveedorPush {
   }
 }
 
-export class ProveedorPushAndroidPendienteFirebase implements ProveedorPush {
-  estado(): EstadoPush { return 'no_disponible'; }
-  async iniciar(): Promise<EstadoPush> { return 'no_disponible'; }
-  async activar(): Promise<EstadoPush> { return 'no_disponible'; }
-  async desactivar(): Promise<EstadoPush> { return 'no_disponible'; }
+export class ProveedorPushAndroid implements ProveedorPush {
+  private plugin: PluginPushAndroid | null = null;
+  private escuchas: ManejadorPushAndroid[] = [];
+  private registrado = false;
+  private actual: EstadoPush;
+
+  constructor(
+    instanceId: string,
+    plataformaAndroid: () => boolean,
+    private readonly cargarPlugin: () => Promise<PluginPushAndroid>,
+  ) {
+    this.actual = !instanceId.trim() ? 'no_configurado' : plataformaAndroid() ? 'inactivo' : 'no_disponible';
+  }
+
+  estado(): EstadoPush { return this.actual; }
+
+  private cerrado(): boolean { return this.actual === 'no_configurado' || this.actual === 'no_disponible'; }
+
+  private async cargar(): Promise<PluginPushAndroid> {
+    this.plugin ??= await this.cargarPlugin();
+    return this.plugin;
+  }
+
+  async iniciar(): Promise<EstadoPush> {
+    if (this.cerrado() || this.actual === 'activando' || this.registrado) return this.actual;
+    try {
+      const permiso = (await (await this.cargar()).checkPermissions()).receive;
+      return this.actual = permiso === 'denied' ? 'bloqueado' : 'inactivo';
+    } catch { return this.actual = 'inactivo'; }
+  }
+
+  async activar(): Promise<EstadoPush> {
+    if (this.cerrado() || this.actual === 'activando') return this.actual;
+    this.actual = 'activando';
+    try {
+      const plugin = await this.cargar();
+      let permiso = (await plugin.checkPermissions()).receive;
+      if (permiso === 'prompt' || permiso === 'prompt-with-rationale') permiso = (await plugin.requestPermissions()).receive;
+      if (permiso !== 'granted') return this.actual = permiso === 'denied' ? 'bloqueado' : 'inactivo';
+      await this.esperarRegistro(plugin);
+      this.registrado = true;
+      return this.actual = 'pendiente_servidor';
+    } catch {
+      await this.quitarEscuchas();
+      return this.actual = 'error';
+    }
+  }
+
+  async desactivar(): Promise<EstadoPush> {
+    if (this.cerrado()) return this.actual;
+    const plugin = this.plugin;
+    if (!plugin) return this.actual = this.actual === 'bloqueado' ? 'bloqueado' : 'inactivo';
+    try {
+      await this.quitarEscuchas();
+      if (this.registrado) {
+        await plugin.unregister();
+        this.registrado = false;
+      }
+      return this.actual = 'inactivo';
+    } catch { return this.actual = 'error'; }
+  }
+
+  private esperarRegistro(plugin: PluginPushAndroid): Promise<void> {
+    return new Promise<void>((resolver, rechazar) => {
+      let temporizador: ReturnType<typeof setTimeout> | null = null;
+      const terminar = (error?: unknown) => {
+        if (temporizador) clearTimeout(temporizador);
+        if (error === undefined) resolver(); else rechazar(error);
+      };
+      void (async () => {
+        try {
+          this.escuchas.push(await plugin.addListener('registration', () => terminar()));
+          this.escuchas.push(await plugin.addListener('registrationError', () => terminar(new PushError(503, 'registro_fallido'))));
+          temporizador = setTimeout(() => terminar(new PushError(503, 'registro_expirado')), 15000);
+          await plugin.register();
+        } catch (error) { terminar(error ?? new PushError(503, 'registro_fallido')); }
+      })();
+    });
+  }
+
+  private async quitarEscuchas(): Promise<void> {
+    const escuchas = this.escuchas;
+    this.escuchas = [];
+    await Promise.all(escuchas.map((escucha) => escucha.remove().catch(() => undefined)));
+  }
 }
 
 @Injectable({ providedIn: 'root' })
@@ -151,7 +247,7 @@ export class PushBeamsService {
   private readonly instanceId = inject(PUSH_BEAMS_INSTANCE_ID);
   private readonly proveedor: ProveedorPush | null = this.instanceId.trim()
     ? (inject(PUSH_BEAMS_NATIVO)
-      ? new ProveedorPushAndroidPendienteFirebase()
+      ? new ProveedorPushAndroid(this.instanceId, inject(PUSH_ANDROID_PLATAFORMA), inject(PUSH_ANDROID_PLUGIN))
       : new ProveedorPushWeb(this.instanceId, inject(PUSH_BEAMS_SDK), inject(PUSH_BEAMS_COMPATIBLE)))
     : null;
   private readonly estadoInterno = signal<EstadoPush>(this.proveedor ? this.proveedor.estado() : 'no_configurado');

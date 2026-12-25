@@ -1,8 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { SesionService } from '../acceso/sesion.service';
 import {
-  ProveedorPushAndroidPendienteFirebase, PushBeamsService, PUSH_BEAMS_COMPATIBLE, PUSH_BEAMS_INSTANCE_ID,
-  PUSH_BEAMS_NATIVO, PUSH_BEAMS_SDK, usuarioDeToken, type ClientePush, type SdkPush,
+  ProveedorPushAndroid, PushBeamsService, PUSH_ANDROID_PLATAFORMA, PUSH_ANDROID_PLUGIN, PUSH_BEAMS_COMPATIBLE, PUSH_BEAMS_INSTANCE_ID,
+  PUSH_BEAMS_NATIVO, PUSH_BEAMS_SDK, usuarioDeToken, type ClientePush, type PluginPushAndroid, type SdkPush,
 } from './push-beams.service';
 
 const codificar = (objeto: unknown) => btoa(JSON.stringify(objeto)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
@@ -31,13 +31,28 @@ describe('PushBeamsService · avisos del dispositivo', () => {
   };
   const cargarSdk = vi.fn(() => Promise.resolve(sdk));
   let permiso = 'default';
+  const oyentes = new Map<string, (dato: unknown) => void>();
+  const plugin = {
+    emitirAlRegistrar: true,
+    fallaRetirada: false,
+    retiradas: vi.fn(),
+    checkPermissions: vi.fn(),
+    requestPermissions: vi.fn(),
+    register: vi.fn(),
+    unregister: vi.fn(),
+    addListener: vi.fn(),
+    emitir: (evento: string, dato: unknown) => oyentes.get(evento)?.(dato),
+  };
+  const cargarPlugin = vi.fn(() => Promise.resolve(plugin as unknown as PluginPushAndroid));
 
-  function configurar(opciones: { instanceId?: string; nativo?: boolean; compatible?: boolean } = {}) {
+  function configurar(opciones: { instanceId?: string; nativo?: boolean; compatible?: boolean; android?: boolean } = {}) {
     TestBed.configureTestingModule({
       providers: [
         { provide: SesionService, useValue: sesion },
         { provide: PUSH_BEAMS_INSTANCE_ID, useValue: opciones.instanceId ?? 'instancia-de-prueba' },
         { provide: PUSH_BEAMS_NATIVO, useValue: opciones.nativo ?? false },
+        { provide: PUSH_ANDROID_PLATAFORMA, useValue: () => opciones.android ?? false },
+        { provide: PUSH_ANDROID_PLUGIN, useValue: cargarPlugin },
         { provide: PUSH_BEAMS_SDK, useValue: cargarSdk },
         { provide: PUSH_BEAMS_COMPATIBLE, useValue: () => opciones.compatible ?? true },
       ],
@@ -58,6 +73,21 @@ describe('PushBeamsService · avisos del dispositivo', () => {
     cliente.setUserId.mockReset().mockResolvedValue(undefined);
     cliente.stop.mockReset().mockResolvedValue(undefined);
     cliente.getRegistrationState.mockReset().mockResolvedValue('PERMISSION_PROMPT_REQUIRED');
+    oyentes.clear();
+    cargarPlugin.mockClear();
+    plugin.emitirAlRegistrar = true;
+    plugin.fallaRetirada = false;
+    plugin.retiradas.mockReset();
+    plugin.checkPermissions.mockReset().mockResolvedValue({ receive: 'prompt' });
+    plugin.requestPermissions.mockReset().mockResolvedValue({ receive: 'granted' });
+    plugin.unregister.mockReset().mockResolvedValue(undefined);
+    plugin.addListener.mockReset().mockImplementation(async (evento: string, respuesta: (dato: unknown) => void) => {
+      oyentes.set(evento, respuesta);
+      return { remove: async () => { plugin.retiradas(evento); if (plugin.fallaRetirada) throw new Error('no_retirada'); } };
+    });
+    plugin.register.mockReset().mockImplementation(async () => {
+      if (plugin.emitirAlRegistrar) plugin.emitir('registration', { value: 'token-fcm-de-prueba' });
+    });
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -90,20 +120,168 @@ describe('PushBeamsService · avisos del dispositivo', () => {
     expect(fetchDoble).not.toHaveBeenCalled();
   });
 
-  it('el adaptador de Android devuelve «no disponible» hasta que existan Firebase y el plugin nativo', async () => {
+  it('en una plataforma nativa que no es Android el adaptador queda «no disponible» sin cargar el plugin ni llamar a la red', async () => {
     const fetchDoble = vi.spyOn(globalThis, 'fetch');
-    const servicio = configurar({ nativo: true });
+    const servicio = configurar({ nativo: true, android: false });
     await servicio.iniciar();
     await servicio.activar();
     await servicio.desactivar();
     expect(servicio.estado()).toBe('no_disponible');
     expect(cargarSdk).not.toHaveBeenCalled();
+    expect(cargarPlugin).not.toHaveBeenCalled();
     expect(fetchDoble).not.toHaveBeenCalled();
-    const android = new ProveedorPushAndroidPendienteFirebase();
-    expect(await android.iniciar()).toBe('no_disponible');
-    expect(await android.activar()).toBe('no_disponible');
-    expect(await android.desactivar()).toBe('no_disponible');
-    expect(android.estado()).toBe('no_disponible');
+  });
+
+  it('el adaptador de Android sin instance id queda «no configurado» y no carga el plugin', async () => {
+    const android = new ProveedorPushAndroid('  ', () => true, cargarPlugin);
+    expect(android.estado()).toBe('no_configurado');
+    expect(await android.iniciar()).toBe('no_configurado');
+    expect(await android.activar()).toBe('no_configurado');
+    expect(await android.desactivar()).toBe('no_configurado');
+    expect(cargarPlugin).not.toHaveBeenCalled();
+  });
+
+  describe('adaptador Android con el plugin de notificaciones', () => {
+    it('iniciar solo consulta el permiso sin solicitarlo ni registrar ni usar la red', async () => {
+      const fetchDoble = vi.spyOn(globalThis, 'fetch');
+      const servicio = configurar({ nativo: true, android: true });
+      expect(servicio.estado()).toBe('inactivo');
+      await servicio.iniciar();
+      expect(servicio.estado()).toBe('inactivo');
+      expect(plugin.checkPermissions).toHaveBeenCalledOnce();
+      expect(plugin.requestPermissions).not.toHaveBeenCalled();
+      expect(plugin.register).not.toHaveBeenCalled();
+      expect(fetchDoble).not.toHaveBeenCalled();
+      plugin.checkPermissions.mockResolvedValue({ receive: 'denied' });
+      await servicio.iniciar();
+      expect(servicio.estado()).toBe('bloqueado');
+    });
+
+    it('un fallo al consultar el permiso en iniciar deja el estado inactivo', async () => {
+      plugin.checkPermissions.mockRejectedValue(new Error('plugin'));
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.iniciar();
+      expect(servicio.estado()).toBe('inactivo');
+    });
+
+    it('activar con permiso concedido registra el dispositivo con el plugin y queda «pendiente del servidor» sin llamar a la red ni a Beams', async () => {
+      const fetchDoble = vi.spyOn(globalThis, 'fetch');
+      plugin.checkPermissions.mockResolvedValue({ receive: 'prompt' });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      expect(servicio.estado()).toBe('pendiente_servidor');
+      expect(plugin.requestPermissions).toHaveBeenCalledOnce();
+      expect(plugin.addListener.mock.calls.map((c) => c[0])).toEqual(['registration', 'registrationError']);
+      expect(plugin.register).toHaveBeenCalledOnce();
+      expect(plugin.addListener.mock.invocationCallOrder[1]).toBeLessThan(plugin.register.mock.invocationCallOrder[0]);
+      expect(fetchDoble).not.toHaveBeenCalled();
+      expect(cargarSdk).not.toHaveBeenCalled();
+      expect(cliente.start).not.toHaveBeenCalled();
+    });
+
+    it('con el permiso ya concedido no vuelve a solicitarlo', async () => {
+      plugin.checkPermissions.mockResolvedValue({ receive: 'granted' });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      expect(plugin.requestPermissions).not.toHaveBeenCalled();
+      expect(servicio.estado()).toBe('pendiente_servidor');
+    });
+
+    it('permiso denegado al solicitarlo queda bloqueado sin registrar', async () => {
+      plugin.checkPermissions.mockResolvedValue({ receive: 'prompt' });
+      plugin.requestPermissions.mockResolvedValue({ receive: 'denied' });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      expect(servicio.estado()).toBe('bloqueado');
+      expect(plugin.register).not.toHaveBeenCalled();
+      expect(plugin.addListener).not.toHaveBeenCalled();
+    });
+
+    it('permiso ya denegado queda bloqueado sin solicitarlo de nuevo', async () => {
+      plugin.checkPermissions.mockResolvedValue({ receive: 'denied' });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      expect(servicio.estado()).toBe('bloqueado');
+      expect(plugin.requestPermissions).not.toHaveBeenCalled();
+      expect(plugin.register).not.toHaveBeenCalled();
+    });
+
+    it('un permiso sin resolver tras solicitarlo vuelve a inactivo', async () => {
+      plugin.checkPermissions.mockResolvedValue({ receive: 'prompt' });
+      plugin.requestPermissions.mockResolvedValue({ receive: 'prompt' });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      expect(servicio.estado()).toBe('inactivo');
+      expect(plugin.register).not.toHaveBeenCalled();
+    });
+
+    it('un error de registro del plugin termina en error y retira las escuchas', async () => {
+      plugin.register.mockImplementation(async () => { plugin.emitir('registrationError', { error: 'sin_firebase' }); });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      expect(servicio.estado()).toBe('error');
+      expect(plugin.retiradas).toHaveBeenCalledTimes(2);
+    });
+
+    it('si register rechaza o el plugin no carga termina en error', async () => {
+      plugin.register.mockRejectedValue(new Error('fallo_nativo'));
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      expect(servicio.estado()).toBe('error');
+      cargarPlugin.mockRejectedValueOnce(new Error('sin_plugin'));
+      const otro = new ProveedorPushAndroid('instancia-de-prueba', () => true, cargarPlugin);
+      expect(await otro.activar()).toBe('error');
+    });
+
+    it('si el registro no responde en 15 s termina en error', async () => {
+      vi.useFakeTimers();
+      try {
+        plugin.register.mockResolvedValue(undefined);
+        plugin.emitirAlRegistrar = false;
+        const servicio = configurar({ nativo: true, android: true });
+        const activacion = servicio.activar();
+        await vi.advanceTimersByTimeAsync(15000);
+        await activacion;
+        expect(servicio.estado()).toBe('error');
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('desactivar y cerrar la sesión anulan el registro y retiran las escuchas; es inocuo sin activación previa', async () => {
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.desactivar();
+      expect(plugin.unregister).not.toHaveBeenCalled();
+      expect(servicio.estado()).toBe('inactivo');
+      await servicio.activar();
+      expect(servicio.estado()).toBe('pendiente_servidor');
+      await servicio.desactivar();
+      expect(plugin.unregister).toHaveBeenCalledOnce();
+      expect(plugin.retiradas).toHaveBeenCalledTimes(2);
+      expect(servicio.estado()).toBe('inactivo');
+      await servicio.desactivar();
+      expect(plugin.unregister).toHaveBeenCalledOnce();
+      await servicio.activar();
+      expect(plugin.register).toHaveBeenCalledTimes(2);
+    });
+
+    it('si unregister falla informa error y conserva el registro para reintentar', async () => {
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      plugin.unregister.mockRejectedValueOnce(new Error('nativo'));
+      await servicio.desactivar();
+      expect(servicio.estado()).toBe('error');
+      await servicio.desactivar();
+      expect(plugin.unregister).toHaveBeenCalledTimes(2);
+      expect(servicio.estado()).toBe('inactivo');
+    });
+
+    it('un fallo al retirar una escucha no impide anular el registro', async () => {
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      plugin.fallaRetirada = true;
+      await servicio.desactivar();
+      expect(plugin.unregister).toHaveBeenCalledOnce();
+      expect(servicio.estado()).toBe('inactivo');
+    });
   });
 
   it('iniciar no solicita permiso ni carga el SDK si el permiso aún no fue concedido', async () => {
