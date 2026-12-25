@@ -10,6 +10,7 @@ import { CarritoService } from './carrito.service';
 import { NotificacionesService, NotificacionError } from './notificaciones.service';
 import { CatalogoPublicoService, CatalogoError, type ProductoPublico } from './catalogo-publico.service';
 import { PushBeamsService, type EstadoPush } from './push-beams.service';
+import { SoporteService, SoporteError } from './soporte.service';
 
 // DOBLES DECLARADOS de E17/E1 y sesión. Las pruebas NO comprueban una integración Backend real.
 const cotizacion = {
@@ -30,6 +31,9 @@ describe('TiendaPage · retiro y efectivo', () => {
   const catalogoApi = { listarCategorias: vi.fn(), listarProductos: vi.fn(), obtenerProducto: vi.fn() };
   const estadoPushDoble = signal<EstadoPush>('no_configurado');
   const pushApi = { estado: estadoPushDoble.asReadonly(), iniciar: vi.fn(), activar: vi.fn(), desactivar: vi.fn() };
+  const soporteApi = { crear: vi.fn(), listar: vi.fn(), detalle: vi.fn(), responder: vi.fn() };
+  const solicitudSoporte = { id_solicitud: '8', asunto: 'No llegó mi pedido', estado: 'pendiente' as const, id_pedido: null, fecha: '2027-01-16T09:00:00.000Z', actualizada_en: '2027-01-16T09:00:00.000Z' };
+  const detalleSoporte = { ...solicitudSoporte, descripcion: 'El pedido no llegó a la hora acordada.', respuestas: [] as { autor: 'Tú' | 'Atención'; mensaje: string; fecha: string }[] };
   const notificacion = { id_notificacion: '6', titulo: 'Pedido nuevo', mensaje: 'Se registró el pedido PED-0006.', tipo: 'pedido_nuevo', leida: false, fecha: '2027-01-16T09:00:00.000Z' };
   const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: true };
   const producto = { id: 1, nombre: 'Producto reciente', marca: null, descripcion: null, categoria: 'Prueba', idCategoria: '9', presentacion: 'Unidad', precio: 0.1, disponible: true, stock: 2, imagenUrl: null };
@@ -63,7 +67,11 @@ describe('TiendaPage · retiro y efectivo', () => {
     pushApi.iniciar.mockReset().mockResolvedValue(undefined);
     pushApi.activar.mockReset().mockResolvedValue(undefined);
     pushApi.desactivar.mockReset().mockResolvedValue(undefined);
-    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }, { provide: PushBeamsService, useValue: pushApi }] });
+    soporteApi.crear.mockReset().mockResolvedValue({ id_solicitud: '8', estado: 'pendiente', fecha: '2027-01-16T09:00:00.000Z' });
+    soporteApi.listar.mockReset().mockResolvedValue({ datos: [solicitudSoporte], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    soporteApi.detalle.mockReset().mockResolvedValue(detalleSoporte);
+    soporteApi.responder.mockReset().mockResolvedValue({ id_respuesta: '3', estado: 'pendiente', fecha: '2027-01-16T09:05:00.000Z' });
+    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }, { provide: PushBeamsService, useValue: pushApi }, { provide: SoporteService, useValue: soporteApi }] });
   });
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
 
@@ -364,6 +372,155 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(pagina.noLeidas()).toBe(0);
     expect(pagina.filtroNotificaciones()).toBe('todas');
     expect(pushApi.desactivar).toHaveBeenCalled();
+  });
+
+  it('Ayuda lista Mis solicitudes con etiquetas de estado en español, filtro y paginación', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    pagina.verAyuda();
+    await vi.waitFor(() => expect(pagina.cargandoSoporte()).toBe(false));
+    expect(soporteApi.listar).toHaveBeenCalledWith({ pagina: 1, limite: 20 });
+    expect(pagina.solicitudesSoporte()).toEqual([solicitudSoporte]);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Pendiente');
+    soporteApi.listar.mockClear().mockResolvedValue({ datos: [{ ...solicitudSoporte, estado: 'en_atencion' }], paginacion: { pagina: 1, limite: 20, total: 21 } });
+    pagina.filtrarSoporte('en_atencion');
+    await vi.waitFor(() => expect(pagina.cargandoSoporte()).toBe(false));
+    expect(soporteApi.listar).toHaveBeenCalledWith({ pagina: 1, limite: 20, estado: 'en_atencion' });
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('En atención');
+    await pagina.cargarSoporte(2);
+    expect(soporteApi.listar).toHaveBeenLastCalledWith({ pagina: 2, limite: 20, estado: 'en_atencion' });
+  });
+
+  it('Nueva solicitud toma los pedidos del seguimiento existente, valida y confirma el envío', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    servicio.listar.mockClear().mockResolvedValue({ datos: [pedido], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    pagina.verAyuda();
+    await vi.waitFor(() => expect(pagina.cargandoSoporte()).toBe(false));
+    pagina.abrirNuevaSolicitud();
+    await vi.waitFor(() => expect(pagina.cargandoPedidos()).toBe(false));
+    expect(servicio.listar).toHaveBeenCalled();
+    expect(pagina.listaPedidos()).toEqual([pedido]);
+    await pagina.enviarNuevaSolicitud();
+    expect(soporteApi.crear).not.toHaveBeenCalled();
+    expect(pagina.avisoNuevaSoporte()).toContain('asunto');
+    pagina.nuevoAsuntoSoporte.set('No llegó mi pedido');
+    pagina.nuevaDescripcionSoporte.set('El pedido no llegó a la hora acordada.');
+    pagina.nuevoPedidoSoporte.set('1');
+    await pagina.enviarNuevaSolicitud();
+    expect(soporteApi.crear).toHaveBeenCalledWith('No llegó mi pedido', 'El pedido no llegó a la hora acordada.', '1');
+    expect(pagina.resultadoNuevaSoporte()?.id_solicitud).toBe('8');
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Solicitud enviada');
+    pagina.verSolicitudCreada();
+    await vi.waitFor(() => expect(pagina.cargandoDetalleSoporte()).toBe(false));
+    expect(pagina.vistaAyuda()).toBe('detalle');
+    expect(soporteApi.detalle).toHaveBeenCalledWith('8');
+  });
+
+  it('el detalle muestra las respuestas en orden cronológico, permite responder y recarga', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    soporteApi.detalle.mockReset().mockResolvedValueOnce({ ...detalleSoporte, estado: 'en_atencion',
+      respuestas: [{ autor: 'Tú', mensaje: 'Primer mensaje', fecha: '2027-01-16T09:00:00.000Z' },
+        { autor: 'Atención', mensaje: 'Respuesta del equipo', fecha: '2027-01-16T09:10:00.000Z' }] })
+      .mockResolvedValueOnce({ ...detalleSoporte, estado: 'en_atencion',
+        respuestas: [{ autor: 'Tú', mensaje: 'Primer mensaje', fecha: '2027-01-16T09:00:00.000Z' },
+          { autor: 'Atención', mensaje: 'Respuesta del equipo', fecha: '2027-01-16T09:10:00.000Z' },
+          { autor: 'Tú', mensaje: 'Gracias, lo reviso', fecha: '2027-01-16T09:15:00.000Z' }] });
+    pagina.vista.set('ayuda');
+    pagina.abrirDetalleSoporte('8');
+    await vi.waitFor(() => expect(pagina.cargandoDetalleSoporte()).toBe(false));
+    fixture.detectChanges();
+    const texto = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(texto.indexOf('Primer mensaje')).toBeLessThan(texto.indexOf('Respuesta del equipo'));
+    pagina.nuevoMensajeSoporte.set('Gracias, lo reviso');
+    await pagina.enviarRespuestaSoporte();
+    expect(soporteApi.responder).toHaveBeenCalledWith('8', 'Gracias, lo reviso');
+    expect(soporteApi.detalle).toHaveBeenCalledTimes(2);
+    expect(pagina.detalleSoporte()?.respuestas).toHaveLength(3);
+    expect(pagina.nuevoMensajeSoporte()).toBe('');
+  });
+
+  it('una solicitud resuelta deshabilita responder con el aviso correspondiente', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    soporteApi.detalle.mockReset().mockResolvedValue({ ...detalleSoporte, estado: 'resuelta' });
+    pagina.vista.set('ayuda');
+    pagina.abrirDetalleSoporte('8');
+    await vi.waitFor(() => expect(pagina.cargandoDetalleSoporte()).toBe(false));
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Esta solicitud está resuelta');
+    expect((fixture.nativeElement as HTMLElement).querySelector('#soporte-mensaje')).toBeNull();
+    pagina.nuevoMensajeSoporte.set('Quiero responder');
+    await pagina.enviarRespuestaSoporte();
+    expect(soporteApi.responder).not.toHaveBeenCalled();
+  });
+
+  it('errores de soporte: 401 vuelve a acceso, 404 informa la solicitud inexistente y 503 ofrece Reintentar', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    const navegar = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    soporteApi.listar.mockClear().mockRejectedValueOnce(new SoporteError(401, 'sesion_no_valida'));
+    pagina.verAyuda();
+    await vi.waitFor(() => expect(pagina.cargandoSoporte()).toBe(false));
+    expect(pagina.solicitudesSoporte()).toEqual([]);
+    expect(navegar).toHaveBeenCalledWith('/acceso');
+    soporteApi.detalle.mockReset().mockRejectedValueOnce(new SoporteError(404, 'no_encontrado'));
+    pagina.abrirDetalleSoporte('99');
+    await vi.waitFor(() => expect(pagina.cargandoDetalleSoporte()).toBe(false));
+    expect(pagina.avisoDetalleSoporte()).toBe('No se encontró la solicitud.');
+    soporteApi.listar.mockRejectedValueOnce(new SoporteError(503, 'no_disponible'));
+    pagina.verAyuda();
+    await vi.waitFor(() => expect(pagina.cargandoSoporte()).toBe(false));
+    expect(pagina.avisoSoporte()).toContain('no está disponible');
+    fixture.detectChanges();
+    const reintentar = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((b) => b.textContent === 'Reintentar');
+    expect(reintentar).toBeDefined();
+    soporteApi.listar.mockResolvedValueOnce({ datos: [solicitudSoporte], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    reintentar?.click();
+    await vi.waitFor(() => expect(pagina.cargandoSoporte()).toBe(false));
+    expect(pagina.solicitudesSoporte()).toEqual([solicitudSoporte]);
+  });
+
+  it('un 409 al responder informa que la solicitud ya cambió de estado', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    pagina.abrirDetalleSoporte('8');
+    await vi.waitFor(() => expect(pagina.cargandoDetalleSoporte()).toBe(false));
+    soporteApi.responder.mockRejectedValueOnce(new SoporteError(409, 'solicitud_resuelta'));
+    pagina.nuevoMensajeSoporte.set('Otro mensaje');
+    await pagina.enviarRespuestaSoporte();
+    expect(pagina.avisoDetalleSoporte()).toBe('Esta solicitud está resuelta.');
+  });
+
+  it('cerrar sesión limpia el estado de ayuda y soporte', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    pagina.verAyuda();
+    await vi.waitFor(() => expect(pagina.cargandoSoporte()).toBe(false));
+    expect(pagina.solicitudesSoporte()).toEqual([solicitudSoporte]);
+    await pagina.cerrarSesion();
+    expect(pagina.solicitudesSoporte()).toEqual([]);
+    expect(pagina.vistaAyuda()).toBe('lista');
+    expect(pagina.filtroSoporte()).toBe('');
   });
 
   async function abrirBandeja() {

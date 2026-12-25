@@ -6,6 +6,7 @@
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCarrito()">Carrito ({{ unidades() }})</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre() || cancelandoPedido() || guardada?.fase === 'enviando' || guardada?.fase === 'resultado_desconocido'" (click)="verSeguimiento()">Mis pedidos</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verNotificaciones()">Notificaciones ({{ noLeidas() }})</button>
+      <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verAyuda()">Ayuda</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCuenta()">Mi cuenta</button>
       <button #botonCerrarSesion type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="cerrarSesion()">Cerrar sesión</button>
     </header>
@@ -317,6 +318,104 @@
             <button type="button" [disabled]="cargandoNotificaciones() || paginaNotificaciones().pagina <= 1" (click)="cargarNotificaciones(paginaNotificaciones().pagina - 1)">Anterior</button>
             <button type="button" [disabled]="cargandoNotificaciones() || paginaNotificaciones().pagina * paginaNotificaciones().limite >= paginaNotificaciones().total" (click)="cargarNotificaciones(paginaNotificaciones().pagina + 1)">Siguiente</button>
           </nav>
+        }
+      </section>
+    } @else if (vista() === 'ayuda') {
+      <section class="compra" aria-labelledby="titulo-ayuda">
+        <h1 id="titulo-ayuda">Ayuda y soporte</h1>
+        @switch (vistaAyuda()) {
+          @case ('lista') {
+            <button type="button" (click)="abrirNuevaSolicitud()">Nueva solicitud</button>
+            <nav aria-label="Filtro de solicitudes">
+              <button type="button" class="chip" [class.activa]="filtroSoporte() === ''" [attr.aria-pressed]="filtroSoporte() === ''" [disabled]="cargandoSoporte()" (click)="filtrarSoporte('')">Todas</button>
+              <button type="button" class="chip" [class.activa]="filtroSoporte() === 'pendiente'" [attr.aria-pressed]="filtroSoporte() === 'pendiente'" [disabled]="cargandoSoporte()" (click)="filtrarSoporte('pendiente')">Pendiente</button>
+              <button type="button" class="chip" [class.activa]="filtroSoporte() === 'en_atencion'" [attr.aria-pressed]="filtroSoporte() === 'en_atencion'" [disabled]="cargandoSoporte()" (click)="filtrarSoporte('en_atencion')">En atención</button>
+              <button type="button" class="chip" [class.activa]="filtroSoporte() === 'resuelta'" [attr.aria-pressed]="filtroSoporte() === 'resuelta'" [disabled]="cargandoSoporte()" (click)="filtrarSoporte('resuelta')">Resuelta</button>
+            </nav>
+            @if (cargandoSoporte()) { <p role="status">Cargando solicitudes…</p> }
+            @if (avisoSoporte()) {
+              <p role="alert">{{ avisoSoporte() }}</p>
+              @if (avisoSoporte().includes('servicio no está disponible')) {
+                <button type="button" class="enlace" [disabled]="cargandoSoporte()" (click)="cargarSoporte(paginaSoporte().pagina)">Reintentar</button>
+              }
+            }
+            @if (!cargandoSoporte() && !avisoSoporte() && !solicitudesSoporte().length) {
+              <p role="status">No tiene solicitudes de soporte.</p>
+            }
+            @for (item of solicitudesSoporte(); track item.id_solicitud) {
+              <article class="linea">
+                <strong>{{ item.asunto }}</strong>
+                <span>Estado: {{ estadoSoporteVisible(item.estado) }}</span>
+                <span>Fecha: <time [attr.datetime]="item.fecha">{{ item.fecha }}</time></span>
+                <button type="button" (click)="abrirDetalleSoporte(item.id_solicitud)">Ver detalle de {{ item.asunto }}</button>
+              </article>
+            }
+            @if (solicitudesSoporte().length) {
+              <p role="status">{{ paginaSoporte().total }} solicitudes · página {{ paginaSoporte().pagina }}</p>
+              <nav aria-label="Páginas de solicitudes">
+                <button type="button" [disabled]="cargandoSoporte() || paginaSoporte().pagina <= 1" (click)="cargarSoporte(paginaSoporte().pagina - 1)">Anterior</button>
+                <button type="button" [disabled]="cargandoSoporte() || paginaSoporte().pagina * paginaSoporte().limite >= paginaSoporte().total" (click)="cargarSoporte(paginaSoporte().pagina + 1)">Siguiente</button>
+              </nav>
+            }
+          }
+          @case ('nueva') {
+            <button type="button" class="enlace" (click)="volverListaSoporte()">Volver a mis solicitudes</button>
+            <h2>Nueva solicitud</h2>
+            @if (resultadoNuevaSoporte(); as resultado) {
+              <p role="status" aria-live="polite">Solicitud enviada. Estado: {{ estadoSoporteVisible(resultado.estado) }}.</p>
+              <button type="button" (click)="verSolicitudCreada()">Ver mi solicitud</button>
+            } @else {
+              <form (submit)="$event.preventDefault(); enviarNuevaSolicitud()">
+                <label for="soporte-asunto">Asunto</label>
+                <input id="soporte-asunto" type="text" maxlength="150" [value]="nuevoAsuntoSoporte()" (input)="nuevoAsuntoSoporte.set($any($event.target).value)" />
+                <label for="soporte-descripcion">Descripción</label>
+                <textarea id="soporte-descripcion" rows="4" maxlength="2000" [value]="nuevaDescripcionSoporte()" (input)="nuevaDescripcionSoporte.set($any($event.target).value)"></textarea>
+                <label for="soporte-pedido">Pedido relacionado (opcional)</label>
+                <select id="soporte-pedido" [value]="nuevoPedidoSoporte()" [disabled]="cargandoPedidos()" (change)="nuevoPedidoSoporte.set($any($event.target).value)">
+                  <option value="">Ninguno</option>
+                  @for (item of listaPedidos(); track item.id_pedido) {
+                    <option [value]="item.id_pedido">{{ item.codigo }}</option>
+                  }
+                </select>
+                @if (cargandoPedidos()) { <p role="status">Cargando sus pedidos…</p> }
+                @if (avisoNuevaSoporte()) { <p role="alert">{{ avisoNuevaSoporte() }}</p> }
+                <button type="submit" [disabled]="enviandoSoporte()">{{ enviandoSoporte() ? 'Enviando…' : 'Enviar solicitud' }}</button>
+              </form>
+            }
+          }
+          @case ('detalle') {
+            <button type="button" class="enlace" (click)="volverListaSoporte()">Volver a mis solicitudes</button>
+            @if (cargandoDetalleSoporte()) { <p role="status">Cargando solicitud…</p> }
+            @if (avisoDetalleSoporte()) {
+              <p role="alert">{{ avisoDetalleSoporte() }}</p>
+              @if (avisoDetalleSoporte().includes('servicio no está disponible')) {
+                <button type="button" [disabled]="cargandoDetalleSoporte()" (click)="cargarDetalleSoporte(ultimoIdSoporte)">Reintentar</button>
+              }
+            }
+            @if (detalleSoporte(); as detalle) {
+              <h2>{{ detalle.asunto }}</h2>
+              <dl class="datos">
+                <dt>Estado</dt><dd>{{ estadoSoporteVisible(detalle.estado) }}</dd>
+                <dt>Fecha</dt><dd>{{ detalle.fecha }}</dd>
+              </dl>
+              <p>{{ detalle.descripcion }}</p>
+              <h3>Respuestas</h3>
+              @for (respuesta of detalle.respuestas; track $index) {
+                <p class="linea"><strong>{{ respuesta.autor }}</strong> · {{ respuesta.fecha }}<br />{{ respuesta.mensaje }}</p>
+              } @empty {
+                <p>Todavía no hay respuestas.</p>
+              }
+              @if (detalle.estado === 'resuelta') {
+                <p role="status">Esta solicitud está resuelta</p>
+              } @else {
+                <form (submit)="$event.preventDefault(); enviarRespuestaSoporte()">
+                  <label for="soporte-mensaje">Responder</label>
+                  <textarea id="soporte-mensaje" rows="3" maxlength="2000" [value]="nuevoMensajeSoporte()" (input)="nuevoMensajeSoporte.set($any($event.target).value)"></textarea>
+                  <button type="submit" [disabled]="enviandoRespuestaSoporte()">{{ enviandoRespuestaSoporte() ? 'Enviando…' : 'Enviar respuesta' }}</button>
+                </form>
+              }
+            }
+          }
         }
       </section>
     } @else {

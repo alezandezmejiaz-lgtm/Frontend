@@ -10,6 +10,7 @@ import { CarritoService } from './carrito.service';
 import { NotificacionesService, NotificacionError, type Notificacion } from './notificaciones.service';
 import { PushBeamsService } from './push-beams.service';
 import { CatalogoPublicoService, CatalogoError, type Categoria, type ProductoPublico } from './catalogo-publico.service';
+import { SoporteService, SoporteError, type SolicitudSoporte, type DetalleSolicitud, type EstadoSoporte } from './soporte.service';
 
 interface Producto {
   id: number;
@@ -42,6 +43,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private readonly catalogoPublico = inject(CatalogoPublicoService);
   private readonly push = inject(PushBeamsService);
   readonly estadoPush = this.push.estado;
+  private readonly soporteApi = inject(SoporteService);
   private readonly injector = inject(Injector);
   private readonly botonCancelarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonCancelarCierre');
   private readonly botonConfirmarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonConfirmarCierre');
@@ -64,7 +66,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly detalleProducto = signal<Producto | null>(null);
   readonly cargandoDetalleProducto = signal(false);
   readonly avisoDetalleProducto = signal('');
-  readonly vista = signal<'catalogo' | 'detalle' | 'carrito' | 'seguimiento' | 'notificaciones' | 'resumen' | 'retiro' | 'domicilio' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
+  readonly vista = signal<'catalogo' | 'detalle' | 'carrito' | 'seguimiento' | 'notificaciones' | 'ayuda' | 'resumen' | 'retiro' | 'domicilio' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
   readonly cotizacion = signal<Cotizacion | null>(null);
   readonly pedido = signal<Pedido | null>(null);
   readonly idempotente = signal(false);
@@ -118,6 +120,23 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly noLeidas = signal(0);
   readonly marcandoNotificacion = signal<string | null>(null);
   readonly marcandoTodasNotificaciones = signal(false);
+  readonly vistaAyuda = signal<'lista' | 'nueva' | 'detalle'>('lista');
+  readonly solicitudesSoporte = signal<SolicitudSoporte[]>([]);
+  readonly paginaSoporte = signal({ pagina: 1, limite: 20, total: 0 });
+  readonly filtroSoporte = signal<EstadoSoporte | ''>('');
+  readonly cargandoSoporte = signal(false);
+  readonly avisoSoporte = signal('');
+  readonly nuevoAsuntoSoporte = signal('');
+  readonly nuevaDescripcionSoporte = signal('');
+  readonly nuevoPedidoSoporte = signal('');
+  readonly enviandoSoporte = signal(false);
+  readonly avisoNuevaSoporte = signal('');
+  readonly resultadoNuevaSoporte = signal<SolicitudSoporte | null>(null);
+  readonly detalleSoporte = signal<DetalleSolicitud | null>(null);
+  readonly cargandoDetalleSoporte = signal(false);
+  readonly avisoDetalleSoporte = signal('');
+  readonly nuevoMensajeSoporte = signal('');
+  readonly enviandoRespuestaSoporte = signal(false);
   readonly comprobandoReciente = signal(false);
   readonly vigencia = computed(() => {
     const segundos = this.segundos();
@@ -147,11 +166,14 @@ export class TiendaPage implements OnInit, OnDestroy {
   private consultaDatosBancarios = 0;
   private consultaNotificaciones = 0;
   private consultaDetalleProducto = 0;
+  private consultaSoporte = 0;
+  private consultaDetalleSoporte = 0;
   private busquedaTimer: ReturnType<typeof setTimeout> | null = null;
   private revalidandoCarrito = false;
   private origenAmpliar: HTMLElement | null = null;
   private origenDetalleProducto: HTMLElement | null = null;
   ultimoIdDetalle = 0;
+  ultimoIdSoporte = '';
   guardada: CompraGuardada | null = null;
 
   private readonly alVolver = () => {
@@ -190,6 +212,8 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.consultaDatosBancarios++;
     this.consultaNotificaciones++;
     this.consultaDetalleProducto++;
+    this.consultaSoporte++;
+    this.consultaDetalleSoporte++;
     if (this.busquedaTimer) clearTimeout(this.busquedaTimer);
     if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
     if (this.reloj) clearInterval(this.reloj);
@@ -269,6 +293,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.pedido.set(null);
     this.limpiarCarritoFinalizado();
     this.reiniciarNotificaciones();
+    this.reiniciarSoporte();
     await this.sesion.cerrar();
     await this.router.navigateByUrl('/acceso');
   }
@@ -642,6 +667,172 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.noLeidas.set(0);
     this.marcandoNotificacion.set(null);
     this.marcandoTodasNotificaciones.set(false);
+  }
+
+  estadoSoporteVisible(estado: string): string {
+    const etiquetas: Record<string, string> = { pendiente: 'Pendiente', en_atencion: 'En atención', resuelta: 'Resuelta' };
+    return etiquetas[estado] ?? 'Estado no disponible';
+  }
+
+  verAyuda(): void {
+    if (this.procesando() || this.confirmarCierre()) return;
+    this.vista.set('ayuda');
+    this.vistaAyuda.set('lista');
+    void this.cargarSoporte(1);
+  }
+
+  filtrarSoporte(estado: EstadoSoporte | ''): void {
+    if (this.filtroSoporte() === estado) return;
+    this.filtroSoporte.set(estado);
+    void this.cargarSoporte(1);
+  }
+
+  async cargarSoporte(pagina = 1): Promise<void> {
+    if (this.cargandoSoporte() || pagina < 1) return;
+    const actual = ++this.consultaSoporte;
+    const sujeto = this.sesion.sujeto;
+    this.solicitudesSoporte.set([]);
+    this.avisoSoporte.set('');
+    this.cargandoSoporte.set(true);
+    try {
+      const respuesta = await this.soporteApi.listar({ pagina, limite: 20,
+        ...(this.filtroSoporte() ? { estado: this.filtroSoporte() as EstadoSoporte } : {}) });
+      if (actual !== this.consultaSoporte || sujeto !== this.sesion.sujeto) return;
+      this.solicitudesSoporte.set(respuesta.datos);
+      this.paginaSoporte.set(respuesta.paginacion);
+    } catch (error) {
+      if (actual !== this.consultaSoporte) return;
+      this.errorSoporte(error, 'lista');
+    } finally {
+      if (actual === this.consultaSoporte) this.cargandoSoporte.set(false);
+    }
+  }
+
+  abrirNuevaSolicitud(): void {
+    if (this.enviandoSoporte()) return;
+    this.vistaAyuda.set('nueva');
+    this.nuevoAsuntoSoporte.set('');
+    this.nuevaDescripcionSoporte.set('');
+    this.nuevoPedidoSoporte.set('');
+    this.avisoNuevaSoporte.set('');
+    this.resultadoNuevaSoporte.set(null);
+    if (!this.listaPedidos().length && !this.cargandoPedidos()) void this.cargarSeguimiento(1);
+  }
+
+  async enviarNuevaSolicitud(): Promise<void> {
+    if (this.enviandoSoporte()) return;
+    const asunto = this.nuevoAsuntoSoporte().trim();
+    const descripcion = this.nuevaDescripcionSoporte().trim();
+    if (!asunto || [...asunto].length > 150 || /[\p{Cc}]/u.test(asunto)) {
+      this.avisoNuevaSoporte.set('El asunto debe tener entre 1 y 150 caracteres.');
+      return;
+    }
+    if (!descripcion || [...descripcion].length > 2000) {
+      this.avisoNuevaSoporte.set('La descripción debe tener entre 1 y 2000 caracteres.');
+      return;
+    }
+    this.enviandoSoporte.set(true);
+    this.avisoNuevaSoporte.set('');
+    try {
+      const resultado = await this.soporteApi.crear(asunto, descripcion, this.nuevoPedidoSoporte() || undefined);
+      this.resultadoNuevaSoporte.set({ id_solicitud: resultado.id_solicitud, asunto, estado: resultado.estado,
+        id_pedido: this.nuevoPedidoSoporte() || null, fecha: resultado.fecha, actualizada_en: resultado.fecha });
+    } catch (error) { this.errorSoporte(error, 'nueva'); }
+    finally { this.enviandoSoporte.set(false); }
+  }
+
+  verSolicitudCreada(): void {
+    const resultado = this.resultadoNuevaSoporte();
+    if (!resultado) return;
+    this.abrirDetalleSoporte(resultado.id_solicitud);
+  }
+
+  abrirDetalleSoporte(id: string): void {
+    if (this.enviandoRespuestaSoporte()) return;
+    this.vistaAyuda.set('detalle');
+    this.nuevoMensajeSoporte.set('');
+    void this.cargarDetalleSoporte(id);
+  }
+
+  async cargarDetalleSoporte(id: string): Promise<void> {
+    const actual = ++this.consultaDetalleSoporte;
+    const sujeto = this.sesion.sujeto;
+    this.ultimoIdSoporte = id;
+    this.detalleSoporte.set(null);
+    this.avisoDetalleSoporte.set('');
+    this.cargandoDetalleSoporte.set(true);
+    try {
+      const detalle = await this.soporteApi.detalle(id);
+      if (actual !== this.consultaDetalleSoporte || sujeto !== this.sesion.sujeto) return;
+      this.detalleSoporte.set(detalle);
+    } catch (error) {
+      if (actual !== this.consultaDetalleSoporte) return;
+      this.errorSoporte(error, 'detalle');
+    } finally {
+      if (actual === this.consultaDetalleSoporte) this.cargandoDetalleSoporte.set(false);
+    }
+  }
+
+  async enviarRespuestaSoporte(): Promise<void> {
+    const detalle = this.detalleSoporte();
+    if (!detalle || this.enviandoRespuestaSoporte() || detalle.estado === 'resuelta') return;
+    const mensaje = this.nuevoMensajeSoporte().trim();
+    if (!mensaje || [...mensaje].length > 2000) {
+      this.avisoDetalleSoporte.set('El mensaje debe tener entre 1 y 2000 caracteres.');
+      return;
+    }
+    this.enviandoRespuestaSoporte.set(true);
+    try {
+      await this.soporteApi.responder(detalle.id_solicitud, mensaje);
+      this.nuevoMensajeSoporte.set('');
+      await this.cargarDetalleSoporte(detalle.id_solicitud);
+    } catch (error) { this.errorSoporte(error, 'detalle'); }
+    finally { this.enviandoRespuestaSoporte.set(false); }
+  }
+
+  volverListaSoporte(): void {
+    this.vistaAyuda.set('lista');
+    void this.cargarSoporte(this.paginaSoporte().pagina);
+  }
+
+  private errorSoporte(error: unknown, destino: 'lista' | 'nueva' | 'detalle'): void {
+    if (error instanceof SoporteError && (error.estado === 401 || error.codigo === 'sesion_reemplazada')) {
+      this.reiniciarSoporte();
+      this.avisoSoporte.set('La sesión cambió o caducó. Inicie sesión para ver sus solicitudes.');
+      void this.router.navigateByUrl('/acceso');
+      return;
+    }
+    const texto = error instanceof SoporteError && error.estado === 404 ? 'No se encontró la solicitud.' :
+      error instanceof SoporteError && error.codigo === 'solicitud_resuelta' ? 'Esta solicitud está resuelta.' :
+      error instanceof SoporteError && (error.codigo === 'transicion_no_permitida' || error.codigo === 'estado_cambiado') ? 'El estado de la solicitud cambió. Vuelva a consultarla.' :
+      error instanceof SoporteError && error.estado === 503 ? 'El servicio no está disponible. Reintente la consulta.' :
+      error instanceof SoporteError && error.estado === 400 ? 'La solicitud no es válida.' :
+      'No se pudo procesar la solicitud. Inténtelo más tarde.';
+    if (destino === 'lista') this.avisoSoporte.set(texto);
+    else if (destino === 'nueva') this.avisoNuevaSoporte.set(texto);
+    else this.avisoDetalleSoporte.set(texto);
+  }
+
+  private reiniciarSoporte(): void {
+    this.consultaSoporte++;
+    this.consultaDetalleSoporte++;
+    this.vistaAyuda.set('lista');
+    this.solicitudesSoporte.set([]);
+    this.paginaSoporte.set({ pagina: 1, limite: 20, total: 0 });
+    this.filtroSoporte.set('');
+    this.cargandoSoporte.set(false);
+    this.avisoSoporte.set('');
+    this.nuevoAsuntoSoporte.set('');
+    this.nuevaDescripcionSoporte.set('');
+    this.nuevoPedidoSoporte.set('');
+    this.enviandoSoporte.set(false);
+    this.avisoNuevaSoporte.set('');
+    this.resultadoNuevaSoporte.set(null);
+    this.detalleSoporte.set(null);
+    this.cargandoDetalleSoporte.set(false);
+    this.avisoDetalleSoporte.set('');
+    this.nuevoMensajeSoporte.set('');
+    this.enviandoRespuestaSoporte.set(false);
   }
 
   /** Pulsar de nuevo el orden activo vuelve al orden original. */
@@ -1076,6 +1267,7 @@ export class TiendaPage implements OnInit, OnDestroy {
       this.identidadRevisada = false;
       this.reiniciarPagoBancaMovil();
       this.reiniciarNotificaciones();
+      this.reiniciarSoporte();
       this.vista.set('catalogo');
       this.avisoReciente.set('La sesión cambió. Consulta tus pedidos antes de iniciar otra compra.');
       return;
