@@ -1,4 +1,4 @@
-import { Component, ElementRef, Injector, OnDestroy, OnInit, afterNextRender, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, ElementRef, Injector, OnDestroy, OnInit, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 import { SesionService } from '../acceso/sesion.service';
@@ -11,7 +11,7 @@ import { NotificacionesService, NotificacionError, type Notificacion } from './n
 import { PushBeamsService } from './push-beams.service';
 import { CatalogoPublicoService, CatalogoError, type Categoria, type ProductoPublico } from './catalogo-publico.service';
 import { SoporteService, SoporteError, type SolicitudSoporte, type DetalleSolicitud, type EstadoSoporte } from './soporte.service';
-import { AsistentesService, AsistenteError, ASISTENTES_IDS, LIMITE_MENSAJE_ASISTENTE, mensajeAsistenteValido, type AsistenteId } from './asistentes.service';
+import { AsistentesService, AsistenteError, ASISTENTES_IDS, LIMITE_MENSAJE_ASISTENTE, MAXIMO_BYTES_AUDIO, MAXIMO_DURACION_VOZ_MS, grabacionVozDisponible, mensajeAsistenteValido, tipoGrabacionSoportado, type AsistenteId } from './asistentes.service';
 
 interface Producto {
   id: number;
@@ -152,6 +152,15 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly enviandoAsistente = computed(() => this.asistentesApi.enviando() !== null);
   readonly historialAsistente = computed(() => this.asistentesApi.historiales()[this.asistenteActivo()]);
   readonly nombreAsistenteActivo = computed(() => this.asistentesDisponibles.find((a) => a.id === this.asistenteActivo())?.nombre ?? '');
+  readonly vozDisponible = signal(false);
+  readonly estadoVoz = signal<'inactivo' | 'solicitando' | 'grabando' | 'grabado'>('inactivo');
+  readonly segundosVoz = signal(0);
+  readonly duracionVozMs = signal(0);
+  readonly urlVoz = signal<string | null>(null);
+  readonly avisoVoz = signal('');
+  readonly confirmandoVoz = signal(false);
+  readonly limiteVozSegundos = MAXIMO_DURACION_VOZ_MS / 1000;
+  readonly duracionVozSegundos = computed(() => Math.max(1, Math.round(this.duracionVozMs() / 1000)));
   readonly vigencia = computed(() => {
     const segundos = this.segundos();
     return `${String(Math.floor(segundos / 60)).padStart(2, '0')}:${String(segundos % 60).padStart(2, '0')}`;
@@ -183,6 +192,13 @@ export class TiendaPage implements OnInit, OnDestroy {
   private consultaSoporte = 0;
   private consultaDetalleSoporte = 0;
   private consultaAsistente = 0;
+  private consultaVoz = 0;
+  private grabador: MediaRecorder | null = null;
+  private flujoVoz: MediaStream | null = null;
+  private fragmentosVoz: Blob[] = [];
+  private grabacionVoz: Blob | null = null;
+  private relojVoz: ReturnType<typeof setInterval> | null = null;
+  private inicioVoz = 0;
   private busquedaTimer: ReturnType<typeof setTimeout> | null = null;
   private revalidandoCarrito = false;
   private origenAmpliar: HTMLElement | null = null;
@@ -194,6 +210,12 @@ export class TiendaPage implements OnInit, OnDestroy {
   private readonly alVolver = () => {
     if (document.visibilityState === 'visible') void this.cargar();
   };
+
+  constructor() {
+    effect(() => {
+      if (this.vista() !== 'asistentes') untracked(() => this.liberarVoz());
+    });
+  }
 
   ngOnInit(): void {
     document.addEventListener('visibilitychange', this.alVolver);
@@ -230,6 +252,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.consultaSoporte++;
     this.consultaDetalleSoporte++;
     this.consultaAsistente++;
+    this.liberarVoz();
     if (this.busquedaTimer) clearTimeout(this.busquedaTimer);
     if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
     if (this.reloj) clearInterval(this.reloj);
@@ -855,14 +878,181 @@ export class TiendaPage implements OnInit, OnDestroy {
   verAsistentes(): void {
     if (this.procesando() || this.confirmarCierre()) return;
     this.asistentesApi.sincronizarTitular();
+    this.vozDisponible.set(grabacionVozDisponible());
     this.vista.set('asistentes');
   }
 
   seleccionarAsistente(id: AsistenteId): void {
     if (!ASISTENTES_IDS.includes(id) || this.enviandoAsistente() || this.asistenteActivo() === id) return;
+    this.liberarVoz();
+    this.avisoVoz.set('');
     this.asistenteActivo.set(id);
     this.mensajeAsistente.set('');
     this.avisoAsistente.set('');
+  }
+
+  async iniciarGrabacionVoz(): Promise<void> {
+    if (this.estadoVoz() !== 'inactivo' || this.enviandoAsistente() || !this.vozDisponible()) return;
+    const tipo = tipoGrabacionSoportado();
+    if (tipo === null) {
+      this.vozDisponible.set(false);
+      return;
+    }
+    const actual = ++this.consultaVoz;
+    this.avisoVoz.set('');
+    this.estadoVoz.set('solicitando');
+    let flujo: MediaStream;
+    try {
+      flujo = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+      if (actual !== this.consultaVoz) return;
+      this.estadoVoz.set('inactivo');
+      const nombre = error instanceof Error ? error.name : '';
+      this.avisoVoz.set(
+        nombre === 'NotAllowedError' || nombre === 'SecurityError'
+          ? 'No se concedió el permiso del micrófono. Puede permitirlo en el navegador o escribir su mensaje.' :
+        nombre === 'NotFoundError' || nombre === 'OverconstrainedError'
+          ? 'No se encontró un micrófono disponible. Puede escribir su mensaje.' :
+        'No se pudo acceder al micrófono. Puede escribir su mensaje.');
+      return;
+    }
+    if (actual !== this.consultaVoz) {
+      flujo.getTracks().forEach((pista) => pista.stop());
+      return;
+    }
+    let grabador: MediaRecorder;
+    try {
+      grabador = new MediaRecorder(flujo, { mimeType: tipo });
+    } catch {
+      flujo.getTracks().forEach((pista) => pista.stop());
+      this.estadoVoz.set('inactivo');
+      this.avisoVoz.set('No se pudo iniciar la grabación en este dispositivo. Puede escribir su mensaje.');
+      return;
+    }
+    this.flujoVoz = flujo;
+    this.grabador = grabador;
+    this.fragmentosVoz = [];
+    grabador.ondataavailable = (evento: BlobEvent) => {
+      if (grabador === this.grabador && evento.data && evento.data.size > 0) this.fragmentosVoz.push(evento.data);
+    };
+    grabador.onerror = () => {
+      if (grabador !== this.grabador) return;
+      this.liberarVoz();
+      this.avisoVoz.set('Se interrumpió la grabación. Inténtelo de nuevo o escriba su mensaje.');
+    };
+    grabador.onstop = () => {
+      if (grabador === this.grabador) this.finalizarGrabacionVoz(tipo);
+    };
+    this.segundosVoz.set(0);
+    this.inicioVoz = Date.now();
+    try {
+      grabador.start();
+    } catch {
+      this.liberarVoz();
+      this.avisoVoz.set('No se pudo iniciar la grabación en este dispositivo. Puede escribir su mensaje.');
+      return;
+    }
+    this.estadoVoz.set('grabando');
+    this.relojVoz = setInterval(() => {
+      const transcurrido = Date.now() - this.inicioVoz;
+      this.segundosVoz.set(Math.min(this.limiteVozSegundos, Math.floor(transcurrido / 1000)));
+      if (transcurrido >= MAXIMO_DURACION_VOZ_MS) this.detenerGrabacionVoz();
+    }, 250);
+  }
+
+  detenerGrabacionVoz(): void {
+    if (this.estadoVoz() !== 'grabando' || !this.grabador) return;
+    const duracion = Math.min(MAXIMO_DURACION_VOZ_MS, Math.max(1, Date.now() - this.inicioVoz));
+    this.duracionVozMs.set(duracion);
+    if (this.relojVoz) { clearInterval(this.relojVoz); this.relojVoz = null; }
+    try {
+      if (this.grabador.state !== 'inactive') this.grabador.stop();
+      else this.finalizarGrabacionVoz(this.grabador.mimeType);
+    } catch {
+      this.liberarVoz();
+      this.avisoVoz.set('No se pudo detener la grabación. Inténtelo de nuevo.');
+    }
+  }
+
+  private finalizarGrabacionVoz(tipoElegido: string): void {
+    const tipo = this.grabador?.mimeType || tipoElegido;
+    const audio = new Blob(this.fragmentosVoz, { type: tipo });
+    const duracion = this.duracionVozMs();
+    this.liberarVoz();
+    if (audio.size === 0) {
+      this.avisoVoz.set('No se registró audio. Inténtelo de nuevo.');
+      return;
+    }
+    if (audio.size > MAXIMO_BYTES_AUDIO) {
+      this.avisoVoz.set('La grabación supera el tamaño máximo de 5 MB. Grabe un mensaje más corto.');
+      return;
+    }
+    this.grabacionVoz = audio;
+    this.duracionVozMs.set(duracion);
+    this.segundosVoz.set(Math.floor(duracion / 1000));
+    this.urlVoz.set(URL.createObjectURL(audio));
+    this.estadoVoz.set('grabado');
+  }
+
+  descartarVoz(): void {
+    this.liberarVoz();
+    this.avisoVoz.set('');
+  }
+
+  pedirConfirmacionVoz(): void {
+    if (this.estadoVoz() !== 'grabado' || !this.grabacionVoz || this.enviandoAsistente()) return;
+    this.confirmandoVoz.set(true);
+  }
+
+  cancelarConfirmacionVoz(): void {
+    this.confirmandoVoz.set(false);
+  }
+
+  async enviarVoz(): Promise<void> {
+    if (!this.confirmandoVoz() || this.enviandoAsistente()) return;
+    const audio = this.grabacionVoz;
+    const duracion = this.duracionVozMs();
+    this.confirmandoVoz.set(false);
+    if (this.estadoVoz() !== 'grabado' || !audio) return;
+    if (audio.size > MAXIMO_BYTES_AUDIO) {
+      this.avisoVoz.set('La grabación supera el tamaño máximo de 5 MB. Grabe un mensaje más corto.');
+      return;
+    }
+    const actual = ++this.consultaAsistente;
+    const sujeto = this.sesion.sujeto;
+    this.avisoAsistente.set('');
+    try {
+      await this.asistentesApi.enviarVoz(this.asistenteActivo(), audio, duracion);
+      if (actual !== this.consultaAsistente || sujeto !== this.sesion.sujeto) return;
+      this.liberarVoz();
+    } catch (error) {
+      if (actual !== this.consultaAsistente) return;
+      this.errorAsistente(error);
+    }
+  }
+
+  private liberarVoz(): void {
+    this.consultaVoz++;
+    if (this.relojVoz) { clearInterval(this.relojVoz); this.relojVoz = null; }
+    const grabador = this.grabador;
+    this.grabador = null;
+    if (grabador) {
+      grabador.ondataavailable = null;
+      grabador.onstop = null;
+      grabador.onerror = null;
+      try { if (grabador.state !== 'inactive') grabador.stop(); } catch { this.fragmentosVoz = []; }
+    }
+    this.flujoVoz?.getTracks().forEach((pista) => pista.stop());
+    this.flujoVoz = null;
+    this.fragmentosVoz = [];
+    this.grabacionVoz = null;
+    const url = this.urlVoz();
+    if (url) URL.revokeObjectURL(url);
+    this.urlVoz.set(null);
+    this.confirmandoVoz.set(false);
+    this.estadoVoz.set('inactivo');
+    this.segundosVoz.set(0);
+    this.duracionVozMs.set(0);
   }
 
   async enviarAsistente(): Promise<void> {
@@ -901,6 +1091,14 @@ export class TiendaPage implements OnInit, OnDestroy {
     const espera = error instanceof AsistenteError ? error.esperaSegundos : null;
     const tiempo = espera !== null ? ` Podrá volver a intentarlo en ${espera} ${espera === 1 ? 'segundo' : 'segundos'}.` : '';
     this.avisoAsistente.set(
+      error instanceof AsistenteError && error.estado === 413 && error.codigo === 'audio_demasiado_grande'
+        ? 'La grabación supera el tamaño máximo de 5 MB. Grabe un mensaje más corto.' :
+      error instanceof AsistenteError && error.estado === 415
+        ? 'El formato de audio no es admitido. Escriba su mensaje o grabe de nuevo.' :
+      error instanceof AsistenteError && error.estado === 422 && error.codigo === 'duracion_excedida'
+        ? 'La grabación supera los 60 segundos. Grabe un mensaje más corto.' :
+      error instanceof AsistenteError && error.estado === 422
+        ? 'No se pudo entender el mensaje de voz. Grabe de nuevo con voz clara o escriba su mensaje.' :
       error instanceof AsistenteError && error.estado === 409 && error.codigo === 'fuera_de_dominio'
         ? 'Esa consulta está fuera del ámbito de este asistente. Reformúlela o elija otro asistente.' :
       error instanceof AsistenteError && error.estado === 429 && error.codigo === 'presupuesto_agotado'
@@ -922,6 +1120,8 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   private reiniciarAsistentes(): void {
     this.consultaAsistente++;
+    this.liberarVoz();
+    this.avisoVoz.set('');
     this.asistentesApi.limpiar();
     this.asistenteActivo.set('aac-001');
     this.mensajeAsistente.set('');

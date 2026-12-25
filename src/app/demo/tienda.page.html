@@ -452,6 +452,36 @@
           <p>{{ mensajeAsistente().length }} / {{ limiteMensajeAsistente }}</p>
           <button type="submit" [disabled]="enviandoAsistente()">{{ enviandoAsistente() ? 'Enviando…' : 'Enviar' }}</button>
         </form>
+        <section aria-labelledby="titulo-voz-asistente">
+          <h2 id="titulo-voz-asistente">Mensaje de voz</h2>
+          @if (!vozDisponible()) {
+            <p>La grabación de mensajes de voz no está disponible en este navegador o dispositivo. Puede escribir su mensaje.</p>
+          } @else {
+            @if (estadoVoz() === 'inactivo' || estadoVoz() === 'solicitando') {
+              <button type="button" [disabled]="enviandoAsistente() || estadoVoz() === 'solicitando'" (click)="iniciarGrabacionVoz()">{{ estadoVoz() === 'solicitando' ? 'Solicitando micrófono…' : 'Grabar mensaje de voz' }}</button>
+              <p>El micrófono solo se activa al pulsar el botón. La grabación dura como máximo {{ limiteVozSegundos }} segundos.</p>
+            }
+            @if (estadoVoz() === 'grabando') {
+              <p role="status">Grabando… {{ segundosVoz() }} / {{ limiteVozSegundos }} s</p>
+              <button type="button" (click)="detenerGrabacionVoz()">Detener grabación</button>
+            }
+            @if (estadoVoz() === 'grabado') {
+              <p>Grabación lista: {{ duracionVozSegundos() }} s.</p>
+              @if (urlVoz()) { <audio controls [src]="urlVoz()" aria-label="Escuchar la grabación"></audio> }
+              @if (confirmandoVoz()) {
+                <div role="group" aria-labelledby="titulo-confirmar-voz">
+                  <p id="titulo-confirmar-voz">Se enviará un mensaje de voz de {{ duracionVozSegundos() }} s al asistente {{ nombreAsistenteActivo() }}. El audio se transcribe y no se guarda.</p>
+                  <button type="button" [disabled]="enviandoAsistente()" (click)="enviarVoz()">Confirmar y enviar</button>
+                  <button type="button" class="enlace" (click)="cancelarConfirmacionVoz()">Cancelar</button>
+                </div>
+              } @else {
+                <button type="button" [disabled]="enviandoAsistente()" (click)="pedirConfirmacionVoz()">Enviar mensaje de voz</button>
+                <button type="button" class="enlace" [disabled]="enviandoAsistente()" (click)="descartarVoz()">Descartar grabación</button>
+              }
+            }
+          }
+          @if (avisoVoz()) { <p role="alert">{{ avisoVoz() }}</p> }
+        </section>
       </section>
     } @else {
       <section class="compra" [attr.aria-label]="cotizacion()?.modalidad_entrega === 'domicilio' ? 'Registro de pedido a domicilio' : 'Registro de pedido para retiro'">

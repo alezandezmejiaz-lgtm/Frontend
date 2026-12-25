@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { AsistentesService, AsistenteError, mensajeAsistenteValido } from './asistentes.service';
+import { AsistentesService, AsistenteError, grabacionVozDisponible, mensajeAsistenteValido, tipoGrabacionSoportado } from './asistentes.service';
 import { SesionService } from '../acceso/sesion.service';
 
 const simular = (cuerpo: unknown, estado = 200, headers?: HeadersInit) =>
@@ -178,6 +178,133 @@ describe('AsistentesService · contrato 16.1.3 (texto)', () => {
     sesion.sujeto = '2';
     api.sincronizarTitular();
     expect(api.historiales()['aac-001']).toEqual([]);
+  });
+
+  const audioDoble = (tipo = 'audio/webm;codecs=opus', bytes = 1024) => new Blob([new Uint8Array(bytes)], { type: tipo });
+
+  it('enviarVoz envía multipart POST /api/asistentes/:asistente/voz/mensajes con audio y duracion_ms y sin Content-Type manual', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular(ok('aac-002')));
+    const api = TestBed.inject(AsistentesService);
+    const resultado = await api.enviarVoz('aac-002', audioDoble(), 12400);
+    expect(resultado).toEqual({ respuesta: 'Respuesta de prueba', asistente: 'aac-002', origen: 'asistente_ia', derivacion: null });
+    const [url, opciones] = fetchDoble.mock.calls[0];
+    expect(url).toBe('/api/asistentes/aac-002/voz/mensajes');
+    expect(opciones?.method).toBe('POST');
+    expect(opciones?.headers).toEqual({ Authorization: 'Bearer jwt-en-memoria' });
+    expect(opciones?.cache).toBe('no-store');
+    const formulario = opciones?.body as FormData;
+    expect(formulario).toBeInstanceOf(FormData);
+    expect(Array.from(formulario.keys()).sort()).toEqual(['audio', 'duracion_ms']);
+    expect(formulario.get('duracion_ms')).toBe('12400');
+    const archivo = formulario.get('audio') as File;
+    expect(archivo.size).toBe(1024);
+    expect(archivo.type).toBe('audio/webm;codecs=opus');
+    expect(api.enviando()).toBeNull();
+    expect(api.historiales()['aac-002']).toEqual([
+      { autor: 'usuario', texto: 'Mensaje de voz (12 s)', origen: null, derivacion: null },
+      { autor: 'asistente', texto: 'Respuesta de prueba', origen: 'asistente_ia', derivacion: null },
+    ]);
+  });
+
+  it('enviarVoz valida la respuesta igual que la de texto', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular(ok('aac-001', { respuesta: '  ' })))
+      .mockResolvedValueOnce(simular(ok('aac-003')));
+    const api = TestBed.inject(AsistentesService);
+    await expect(api.enviarVoz('aac-001', audioDoble(), 3000)).rejects.toMatchObject({ estado: 503, codigo: 'respuesta_invalida' });
+    await expect(api.enviarVoz('aac-001', audioDoble(), 3000)).rejects.toMatchObject({ estado: 503, codigo: 'respuesta_invalida' });
+    expect(api.historiales()['aac-001']).toEqual([]);
+  });
+
+  it('enviarVoz rechaza sin llamar a la red: asistente, audio, duración, tamaño y tipo no válidos', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch');
+    const api = TestBed.inject(AsistentesService);
+    await expect(api.enviarVoz('aac-004' as never, audioDoble(), 1000)).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    await expect(api.enviarVoz('aac-001', 'x' as never, 1000)).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    await expect(api.enviarVoz('aac-001', audioDoble('audio/webm', 0), 1000)).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    await expect(api.enviarVoz('aac-001', audioDoble(), 0)).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1.5)).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    await expect(api.enviarVoz('aac-001', audioDoble(), 60001)).rejects.toMatchObject({ estado: 422, codigo: 'duracion_excedida' });
+    await expect(api.enviarVoz('aac-001', audioDoble('audio/webm', 5 * 1024 * 1024 + 1), 1000)).rejects.toMatchObject({ estado: 413, codigo: 'audio_demasiado_grande' });
+    await expect(api.enviarVoz('aac-001', audioDoble('audio/flac'), 1000)).rejects.toMatchObject({ estado: 415, codigo: 'tipo_audio_no_permitido' });
+    await expect(api.enviarVoz('aac-001', audioDoble(''), 1000)).rejects.toMatchObject({ estado: 415, codigo: 'tipo_audio_no_permitido' });
+    expect(fetchDoble).not.toHaveBeenCalled();
+  });
+
+  it.each(['audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/mpeg', 'audio/wav'])('enviarVoz admite el tipo %s y el límite exacto de 5 MB y 60 s', async (tipo) => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular(ok()));
+    await TestBed.inject(AsistentesService).enviarVoz('aac-001', audioDoble(tipo, 5 * 1024 * 1024), 60000);
+    expect(fetchDoble).toHaveBeenCalledOnce();
+  });
+
+  it('enviarVoz conserva 413, 415, 422, 409, 429 y 503 del contrato', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular({ error: 'audio_demasiado_grande' }, 413))
+      .mockResolvedValueOnce(simular({ error: 'tipo_audio_no_permitido' }, 415))
+      .mockResolvedValueOnce(simular({ error: 'duracion_excedida' }, 422))
+      .mockResolvedValueOnce(simular({ error: 'transcripcion_no_valida' }, 422))
+      .mockResolvedValueOnce(simular({ error: 'fuera_de_dominio' }, 409))
+      .mockResolvedValueOnce(simular({ error: 'demasiadas_solicitudes' }, 429, { 'Retry-After': '20' }))
+      .mockResolvedValueOnce(simular({ error: 'asistente_no_configurado' }, 503));
+    const api = TestBed.inject(AsistentesService);
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 413, codigo: 'audio_demasiado_grande' });
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 415, codigo: 'tipo_audio_no_permitido' });
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 422, codigo: 'duracion_excedida' });
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 422, codigo: 'transcripcion_no_valida' });
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 409, codigo: 'fuera_de_dominio' });
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 429, codigo: 'demasiadas_solicitudes', esperaSegundos: 20 });
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 503, codigo: 'asistente_no_configurado' });
+    expect(api.historiales()['aac-001']).toEqual([]);
+    expect(api.enviando()).toBeNull();
+    expect(invalidarDoble).not.toHaveBeenCalled();
+  });
+
+  it('enviarVoz: sin credencial rechaza, 401 invalida, y no permite dos envíos simultáneos', async () => {
+    sesion.capturarCredencial.mockReturnValueOnce(null);
+    let liberar: (r: Response) => void = () => undefined;
+    const fetchDoble = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => new Response(null, { status: 401 }))
+      .mockImplementationOnce(() => new Promise<Response>((resolver) => { liberar = resolver; }));
+    const api = TestBed.inject(AsistentesService);
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 401, codigo: 'sesion_no_valida' });
+    expect(fetchDoble).not.toHaveBeenCalled();
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 401, codigo: 'sesion_no_valida' });
+    expect(invalidarDoble).toHaveBeenCalledOnce();
+    const primera = api.enviarVoz('aac-001', audioDoble(), 1000);
+    expect(api.enviando()).toBe('aac-001');
+    await expect(api.enviarVoz('aac-002', audioDoble(), 1000)).rejects.toMatchObject({ estado: 0, codigo: 'envio_en_curso' });
+    await expect(api.consultar('aac-002', 'Hola')).rejects.toMatchObject({ estado: 0, codigo: 'envio_en_curso' });
+    liberar(simular(ok()));
+    await primera;
+    expect(fetchDoble).toHaveBeenCalledTimes(2);
+  });
+
+  it('enviarVoz descarta la respuesta si la sesión cambió y distingue la desconexión', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => { credencialDoble.generacion = 2; return simular(ok()); })
+      .mockRejectedValueOnce(new TypeError('offline'));
+    const api = TestBed.inject(AsistentesService);
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 0, codigo: 'sesion_reemplazada' });
+    credencialDoble.generacion = 1;
+    await expect(api.enviarVoz('aac-001', audioDoble(), 1000)).rejects.toMatchObject({ estado: 0, codigo: 'sin_conexion' });
+    expect(api.historiales()['aac-001']).toEqual([]);
+  });
+
+  it('detecta la compatibilidad de grabación con dobles de MediaRecorder y mediaDevices', () => {
+    vi.stubGlobal('MediaRecorder', undefined);
+    expect(tipoGrabacionSoportado()).toBeNull();
+    expect(grabacionVozDisponible()).toBe(false);
+    const soporta = vi.fn((tipo: string) => tipo === 'audio/mp4');
+    vi.stubGlobal('MediaRecorder', Object.assign(class {}, { isTypeSupported: soporta }));
+    expect(tipoGrabacionSoportado()).toBe('audio/mp4');
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn() } });
+    expect(grabacionVozDisponible()).toBe(true);
+    vi.stubGlobal('navigator', { mediaDevices: undefined });
+    expect(grabacionVozDisponible()).toBe(false);
+    vi.stubGlobal('MediaRecorder', Object.assign(class {}, { isTypeSupported: () => false }));
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn() } });
+    expect(grabacionVozDisponible()).toBe(false);
+    vi.unstubAllGlobals();
   });
 
   it('AsistenteError conserva estado, código y espera', () => {

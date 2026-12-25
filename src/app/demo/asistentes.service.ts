@@ -21,6 +21,20 @@ export type HistorialesAsistentes = Record<AsistenteId, MensajeAsistente[]>;
 
 export const ASISTENTES_IDS: readonly AsistenteId[] = ['aac-001', 'aac-002', 'aac-003'];
 export const LIMITE_MENSAJE_ASISTENTE = 500;
+export const MAXIMO_BYTES_AUDIO = 5 * 1024 * 1024;
+export const MAXIMO_DURACION_VOZ_MS = 60000;
+export const TIPOS_AUDIO_PERMITIDOS: readonly string[] = ['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/x-wav'];
+
+export const tipoAudioBase = (tipo: string): string => (typeof tipo === 'string' ? tipo.split(';')[0].trim().toLowerCase() : '');
+
+export const tipoGrabacionSoportado = (): string | null => {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return null;
+  const candidatos = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav'];
+  return candidatos.find((tipo) => MediaRecorder.isTypeSupported(tipo)) ?? null;
+};
+
+export const grabacionVozDisponible = (): boolean =>
+  typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function' && tipoGrabacionSoportado() !== null;
 
 export class AsistenteError extends Error {
   constructor(
@@ -72,21 +86,46 @@ export class AsistentesService {
 
   async consultar(asistente: AsistenteId, mensaje: string): Promise<RespuestaAsistente> {
     if (!ASISTENTES_IDS.includes(asistente) || !mensajeAsistenteValido(mensaje)) throw new AsistenteError(400, 'entrada_invalida');
+    const texto = mensaje.trim();
+    return this.solicitar(asistente, texto, 'consultas', JSON.stringify({ mensaje: texto }), { 'Content-Type': 'application/json' }, 30000);
+  }
+
+  async enviarVoz(asistente: AsistenteId, audio: Blob, duracionMs: number): Promise<RespuestaAsistente> {
+    if (!ASISTENTES_IDS.includes(asistente) || !(audio instanceof Blob) || audio.size < 1 ||
+        !Number.isInteger(duracionMs) || duracionMs < 1) throw new AsistenteError(400, 'entrada_invalida');
+    if (audio.size > MAXIMO_BYTES_AUDIO) throw new AsistenteError(413, 'audio_demasiado_grande');
+    if (duracionMs > MAXIMO_DURACION_VOZ_MS) throw new AsistenteError(422, 'duracion_excedida');
+    const tipo = tipoAudioBase(audio.type);
+    if (!TIPOS_AUDIO_PERMITIDOS.includes(tipo)) throw new AsistenteError(415, 'tipo_audio_no_permitido');
+    const formulario = new FormData();
+    formulario.append('duracion_ms', String(duracionMs));
+    formulario.append('audio', audio, `mensaje-de-voz.${tipo.slice(6).replace('mpeg', 'mp3').replace('x-wav', 'wav')}`);
+    const segundos = Math.max(1, Math.round(duracionMs / 1000));
+    return this.solicitar(asistente, `Mensaje de voz (${segundos} s)`, 'voz/mensajes', formulario, {}, 60000);
+  }
+
+  private async solicitar(
+    asistente: AsistenteId,
+    texto: string,
+    ruta: string,
+    cuerpoSolicitud: string | FormData,
+    cabeceras: Record<string, string>,
+    esperaMaxima: number,
+  ): Promise<RespuestaAsistente> {
     if (this.enviando() !== null) throw new AsistenteError(0, 'envio_en_curso');
     const credencial = this.sesion.capturarCredencial();
     if (!credencial) throw new AsistenteError(401, 'sesion_no_valida');
     this.sincronizarTitular();
     const sujeto = this.sesion.sujeto;
-    const texto = mensaje.trim();
     this.enviando.set(asistente);
     try {
       let respuesta: Response;
       try {
-        respuesta = await fetch(apiUrl(`/asistentes/${asistente}/consultas`), {
+        respuesta = await fetch(apiUrl(`/asistentes/${asistente}/${ruta}`), {
           method: 'POST',
-          headers: { Authorization: `Bearer ${credencial.token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mensaje: texto }),
-          signal: AbortSignal.timeout(30000),
+          headers: { Authorization: `Bearer ${credencial.token}`, ...cabeceras },
+          body: cuerpoSolicitud,
+          signal: AbortSignal.timeout(esperaMaxima),
           cache: 'no-store',
         });
       } catch {

@@ -37,7 +37,7 @@ describe('TiendaPage · retiro y efectivo', () => {
   const historialesDoble = signal<HistorialesAsistentes>(historialesVacios());
   const enviandoDoble = signal<AsistenteId | null>(null);
   const asistentesApi = { historiales: historialesDoble.asReadonly(), enviando: enviandoDoble.asReadonly(),
-    consultar: vi.fn(), limpiar: vi.fn(), sincronizarTitular: vi.fn() };
+    consultar: vi.fn(), enviarVoz: vi.fn(), limpiar: vi.fn(), sincronizarTitular: vi.fn() };
   const responderAsistente = (respuesta: { origen: 'asistente_ia' | 'sistema'; texto: string; derivacion?: { tipo: 'soporte'; accion: 'crear_solicitud' } }) =>
     async (asistente: AsistenteId, mensaje: string) => {
       const derivacion = respuesta.derivacion ?? null;
@@ -88,6 +88,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     historialesDoble.set(historialesVacios());
     enviandoDoble.set(null);
     asistentesApi.consultar.mockReset().mockImplementation(responderAsistente({ origen: 'asistente_ia', texto: 'Respuesta de prueba' }));
+    asistentesApi.enviarVoz.mockReset().mockImplementation((asistente: AsistenteId) => responderAsistente({ origen: 'asistente_ia', texto: 'Respuesta a la voz' })(asistente, 'Mensaje de voz'));
     asistentesApi.limpiar.mockReset().mockImplementation(() => { historialesDoble.set(historialesVacios()); enviandoDoble.set(null); });
     asistentesApi.sincronizarTitular.mockReset();
     TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }, { provide: PushBeamsService, useValue: pushApi }, { provide: SoporteService, useValue: soporteApi }, { provide: AsistentesService, useValue: asistentesApi }] });
@@ -689,6 +690,269 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(pagina.asistenteActivo()).toBe('aac-001');
     expect(pagina.mensajeAsistente()).toBe('');
     expect(sesion.cerrar).toHaveBeenCalled();
+  });
+
+  class GrabadorDoble {
+    static instancias: GrabadorDoble[] = [];
+    static isTypeSupported = (tipo: string) => tipo === 'audio/webm;codecs=opus';
+    state: 'inactive' | 'recording' = 'inactive';
+    mimeType: string;
+    bytes = 2048;
+    ondataavailable: ((evento: { data: Blob }) => void) | null = null;
+    onstop: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(readonly flujo: unknown, opciones?: { mimeType?: string }) {
+      this.mimeType = opciones?.mimeType ?? '';
+      GrabadorDoble.instancias.push(this);
+    }
+    start() { this.state = 'recording'; }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable?.({ data: new Blob([new Uint8Array(this.bytes)], { type: this.mimeType }) });
+      this.onstop?.();
+    }
+  }
+  const pistaVoz = { stop: vi.fn() };
+  const flujoVoz = { getTracks: () => [pistaVoz] };
+  const getUserMediaDoble = vi.fn();
+
+  function prepararVoz(disponible = true) {
+    GrabadorDoble.instancias = [];
+    pistaVoz.stop.mockClear();
+    getUserMediaDoble.mockReset().mockResolvedValue(flujoVoz);
+    if (disponible) {
+      vi.stubGlobal('MediaRecorder', GrabadorDoble);
+      Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: getUserMediaDoble }, configurable: true });
+    } else {
+      vi.stubGlobal('MediaRecorder', undefined);
+      Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true });
+    }
+    const crear = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:voz-1');
+    const revocar = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    return { crear, revocar };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    Reflect.deleteProperty(navigator, 'mediaDevices');
+  });
+
+  async function grabarVoz(pagina: TiendaPage, fixture: { detectChanges: () => void }) {
+    await pagina.iniciarGrabacionVoz();
+    fixture.detectChanges();
+    pagina.detenerGrabacionVoz();
+    fixture.detectChanges();
+  }
+
+  it('voz: sin MediaRecorder o micrófono se oculta la grabación con un mensaje claro y no se pide el micrófono', async () => {
+    prepararVoz(false);
+    const { pagina, raiz, boton } = await abrirAsistentes();
+    expect(pagina.vozDisponible()).toBe(false);
+    expect(boton('Grabar mensaje de voz')).toBeUndefined();
+    expect(raiz.textContent).toContain('La grabación de mensajes de voz no está disponible');
+    await pagina.iniciarGrabacionVoz();
+    expect(getUserMediaDoble).not.toHaveBeenCalled();
+    expect(asistentesApi.enviarVoz).not.toHaveBeenCalled();
+  });
+
+  it('voz: el micrófono se pide solo al pulsar, se graba, se escucha y se descarta liberando pistas y URL', async () => {
+    const { crear, revocar } = prepararVoz();
+    const { fixture, pagina, raiz, boton } = await abrirAsistentes();
+    expect(getUserMediaDoble).not.toHaveBeenCalled();
+    expect(boton('Grabar mensaje de voz')).toBeDefined();
+    boton('Grabar mensaje de voz')?.click();
+    await vi.waitFor(() => expect(pagina.estadoVoz()).toBe('grabando'));
+    fixture.detectChanges();
+    expect(getUserMediaDoble).toHaveBeenCalledOnce();
+    expect(getUserMediaDoble).toHaveBeenCalledWith({ audio: true });
+    expect(GrabadorDoble.instancias).toHaveLength(1);
+    expect(GrabadorDoble.instancias[0].mimeType).toBe('audio/webm;codecs=opus');
+    expect(raiz.querySelector('[role="status"]')?.textContent).toContain('Grabando');
+    boton('Detener grabación')?.click();
+    fixture.detectChanges();
+    expect(pagina.estadoVoz()).toBe('grabado');
+    expect(pistaVoz.stop).toHaveBeenCalled();
+    expect(crear).toHaveBeenCalledOnce();
+    expect(raiz.querySelector('audio')?.getAttribute('src')).toBe('blob:voz-1');
+    expect(boton('Enviar mensaje de voz')).toBeDefined();
+    boton('Descartar grabación')?.click();
+    fixture.detectChanges();
+    expect(pagina.estadoVoz()).toBe('inactivo');
+    expect(revocar).toHaveBeenCalledWith('blob:voz-1');
+    expect(raiz.querySelector('audio')).toBeNull();
+    expect(asistentesApi.enviarVoz).not.toHaveBeenCalled();
+  });
+
+  it('voz: el contador avanza y la grabación se detiene sola a los 60 s', async () => {
+    prepararVoz();
+    vi.useFakeTimers();
+    const { fixture, pagina } = await abrirAsistentes();
+    await pagina.iniciarGrabacionVoz();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(pagina.segundosVoz()).toBe(5);
+    expect(pagina.estadoVoz()).toBe('grabando');
+    await vi.advanceTimersByTimeAsync(55000);
+    fixture.detectChanges();
+    expect(pagina.estadoVoz()).toBe('grabado');
+    expect(pagina.duracionVozMs()).toBe(60000);
+    expect(pagina.duracionVozSegundos()).toBe(60);
+    expect(GrabadorDoble.instancias[0].state).toBe('inactive');
+  });
+
+  it.each([
+    ['permiso denegado', 'NotAllowedError', 'No se concedió el permiso del micrófono'],
+    ['sin micrófono', 'NotFoundError', 'No se encontró un micrófono'],
+    ['otro fallo', 'AbortError', 'No se pudo acceder al micrófono'],
+  ])('voz: %s muestra un mensaje en español y no queda grabación', async (_nombre, nombreError, texto) => {
+    prepararVoz();
+    const error = new Error('x');
+    error.name = nombreError;
+    getUserMediaDoble.mockRejectedValueOnce(error);
+    const { fixture, pagina, raiz } = await abrirAsistentes();
+    await pagina.iniciarGrabacionVoz();
+    fixture.detectChanges();
+    expect(pagina.estadoVoz()).toBe('inactivo');
+    expect(raiz.querySelector('[role="alert"]')?.textContent).toContain(texto);
+    expect(GrabadorDoble.instancias).toHaveLength(0);
+  });
+
+  it('voz: enviar exige confirmación previa con la duración y el aviso de transcripción sin guardado; cancelar no envía', async () => {
+    prepararVoz();
+    const { fixture, pagina, raiz, boton } = await abrirAsistentes();
+    await grabarVoz(pagina, fixture);
+    boton('Enviar mensaje de voz')?.click();
+    fixture.detectChanges();
+    expect(asistentesApi.enviarVoz).not.toHaveBeenCalled();
+    expect(pagina.confirmandoVoz()).toBe(true);
+    expect(raiz.textContent).toContain('mensaje de voz de 1 s al asistente Catálogo');
+    expect(raiz.textContent).toContain('El audio se transcribe y no se guarda');
+    boton('Cancelar')?.click();
+    fixture.detectChanges();
+    expect(pagina.confirmandoVoz()).toBe(false);
+    expect(asistentesApi.enviarVoz).not.toHaveBeenCalled();
+    expect(pagina.estadoVoz()).toBe('grabado');
+  });
+
+  it('voz: al confirmar envía una sola vez al asistente activo, muestra la respuesta y libera la grabación', async () => {
+    const { revocar } = prepararVoz();
+    const { fixture, pagina, raiz, boton } = await abrirAsistentes();
+    pagina.seleccionarAsistente('aac-002');
+    await grabarVoz(pagina, fixture);
+    boton('Enviar mensaje de voz')?.click();
+    fixture.detectChanges();
+    const confirmar = boton('Confirmar y enviar');
+    confirmar?.click();
+    confirmar?.click();
+    await pagina.enviarVoz();
+    await vi.waitFor(() => expect(pagina.estadoVoz()).toBe('inactivo'));
+    fixture.detectChanges();
+    expect(asistentesApi.enviarVoz).toHaveBeenCalledOnce();
+    const [asistente, audio, duracion] = asistentesApi.enviarVoz.mock.calls[0];
+    expect(asistente).toBe('aac-002');
+    expect(audio).toBeInstanceOf(Blob);
+    expect(audio.size).toBe(2048);
+    expect(audio.type).toBe('audio/webm;codecs=opus');
+    expect(duracion).toBeGreaterThanOrEqual(1);
+    expect(duracion).toBeLessThanOrEqual(60000);
+    expect(pagina.estadoVoz()).toBe('inactivo');
+    expect(revocar).toHaveBeenCalledWith('blob:voz-1');
+    expect(raiz.querySelector('[role="log"]')?.textContent).toContain('Respuesta a la voz');
+  });
+
+  it('voz: sin confirmación previa el envío no llama al servicio', async () => {
+    prepararVoz();
+    const { fixture, pagina } = await abrirAsistentes();
+    await grabarVoz(pagina, fixture);
+    await pagina.enviarVoz();
+    expect(asistentesApi.enviarVoz).not.toHaveBeenCalled();
+  });
+
+  it('voz: una grabación mayor de 5 MB no se envía y avisa', async () => {
+    prepararVoz();
+    const { fixture, pagina, raiz } = await abrirAsistentes();
+    await pagina.iniciarGrabacionVoz();
+    GrabadorDoble.instancias[0].bytes = 5 * 1024 * 1024 + 1;
+    pagina.detenerGrabacionVoz();
+    fixture.detectChanges();
+    expect(pagina.estadoVoz()).toBe('inactivo');
+    expect(raiz.querySelector('[role="alert"]')?.textContent).toContain('5 MB');
+    expect(asistentesApi.enviarVoz).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['413', new AsistenteError(413, 'audio_demasiado_grande'), 'supera el tamaño máximo de 5 MB'],
+    ['415', new AsistenteError(415, 'tipo_audio_no_permitido'), 'formato de audio no es admitido'],
+    ['422 duración', new AsistenteError(422, 'duracion_excedida'), 'supera los 60 segundos'],
+    ['422 transcripción', new AsistenteError(422, 'transcripcion_no_valida'), 'No se pudo entender el mensaje de voz'],
+    ['409', new AsistenteError(409, 'fuera_de_dominio'), 'fuera del ámbito de este asistente'],
+    ['429', new AsistenteError(429, 'demasiadas_solicitudes', 10), 'Podrá volver a intentarlo en 10 segundos.'],
+    ['503', new AsistenteError(503, 'asistente_no_configurado'), 'El asistente aún no está disponible.'],
+  ])('voz: error %s en español y la grabación se conserva para descartarla o reintentar', async (_nombre, error, texto) => {
+    prepararVoz();
+    asistentesApi.enviarVoz.mockRejectedValueOnce(error);
+    const { fixture, pagina, raiz } = await abrirAsistentes();
+    await grabarVoz(pagina, fixture);
+    pagina.pedirConfirmacionVoz();
+    await pagina.enviarVoz();
+    fixture.detectChanges();
+    expect(raiz.querySelector('[role="alert"]')?.textContent).toContain(texto);
+    expect(pagina.estadoVoz()).toBe('grabado');
+    expect(pagina.confirmandoVoz()).toBe(false);
+    expect(sesion.cerrar).not.toHaveBeenCalled();
+  });
+
+  it('voz: 401 limpia asistentes, libera la grabación y vuelve a acceso', async () => {
+    const { revocar } = prepararVoz();
+    asistentesApi.enviarVoz.mockRejectedValueOnce(new AsistenteError(401, 'sesion_no_valida'));
+    const { fixture, pagina } = await abrirAsistentes();
+    await grabarVoz(pagina, fixture);
+    pagina.pedirConfirmacionVoz();
+    await pagina.enviarVoz();
+    expect(asistentesApi.limpiar).toHaveBeenCalled();
+    expect(pagina.estadoVoz()).toBe('inactivo');
+    expect(revocar).toHaveBeenCalledWith('blob:voz-1');
+    expect(TestBed.inject(Router).navigateByUrl).toHaveBeenCalledWith('/acceso');
+  });
+
+  it('voz: cambiar de asistente durante la grabación la cancela y libera las pistas', async () => {
+    prepararVoz();
+    const { pagina } = await abrirAsistentes();
+    await pagina.iniciarGrabacionVoz();
+    expect(pagina.estadoVoz()).toBe('grabando');
+    pagina.seleccionarAsistente('aac-003');
+    expect(pagina.estadoVoz()).toBe('inactivo');
+    expect(pistaVoz.stop).toHaveBeenCalled();
+    expect(GrabadorDoble.instancias[0].state).toBe('inactive');
+    expect(pagina.segundosVoz()).toBe(0);
+  });
+
+  it('voz: cerrar sesión descarta la grabación y libera la URL y las pistas', async () => {
+    const { revocar } = prepararVoz();
+    const { fixture, pagina } = await abrirAsistentes();
+    await grabarVoz(pagina, fixture);
+    expect(pagina.estadoVoz()).toBe('grabado');
+    await pagina.cerrarSesion();
+    expect(pagina.estadoVoz()).toBe('inactivo');
+    expect(revocar).toHaveBeenCalledWith('blob:voz-1');
+    expect(asistentesApi.enviarVoz).not.toHaveBeenCalled();
+    expect(sesion.cerrar).toHaveBeenCalled();
+  });
+
+  it('voz: salir de la vista de asistentes y destruir la página libera el micrófono', async () => {
+    prepararVoz();
+    const { fixture, pagina } = await abrirAsistentes();
+    await pagina.iniciarGrabacionVoz();
+    pagina.vista.set('catalogo');
+    fixture.detectChanges();
+    expect(pagina.estadoVoz()).toBe('inactivo');
+    expect(GrabadorDoble.instancias[0].state).toBe('inactive');
+    pistaVoz.stop.mockClear();
+    pagina.vista.set('asistentes');
+    await pagina.iniciarGrabacionVoz();
+    fixture.destroy();
+    expect(pistaVoz.stop).toHaveBeenCalled();
+    expect(GrabadorDoble.instancias[1].state).toBe('inactive');
   });
 
   async function abrirBandeja() {
