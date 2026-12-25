@@ -11,6 +11,7 @@ import { NotificacionesService, NotificacionError, type Notificacion } from './n
 import { PushBeamsService } from './push-beams.service';
 import { CatalogoPublicoService, CatalogoError, type Categoria, type ProductoPublico } from './catalogo-publico.service';
 import { SoporteService, SoporteError, type SolicitudSoporte, type DetalleSolicitud, type EstadoSoporte } from './soporte.service';
+import { AsistentesService, AsistenteError, ASISTENTES_IDS, LIMITE_MENSAJE_ASISTENTE, mensajeAsistenteValido, type AsistenteId } from './asistentes.service';
 
 interface Producto {
   id: number;
@@ -44,6 +45,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private readonly push = inject(PushBeamsService);
   readonly estadoPush = this.push.estado;
   private readonly soporteApi = inject(SoporteService);
+  private readonly asistentesApi = inject(AsistentesService);
   private readonly injector = inject(Injector);
   private readonly botonCancelarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonCancelarCierre');
   private readonly botonConfirmarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonConfirmarCierre');
@@ -66,7 +68,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly detalleProducto = signal<Producto | null>(null);
   readonly cargandoDetalleProducto = signal(false);
   readonly avisoDetalleProducto = signal('');
-  readonly vista = signal<'catalogo' | 'detalle' | 'carrito' | 'seguimiento' | 'notificaciones' | 'ayuda' | 'resumen' | 'retiro' | 'domicilio' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
+  readonly vista = signal<'catalogo' | 'detalle' | 'carrito' | 'seguimiento' | 'notificaciones' | 'ayuda' | 'asistentes' | 'resumen' | 'retiro' | 'domicilio' | 'pago' | 'revision' | 'enviando' | 'exito' | 'error' | 'incierto'>('catalogo');
   readonly cotizacion = signal<Cotizacion | null>(null);
   readonly pedido = signal<Pedido | null>(null);
   readonly idempotente = signal(false);
@@ -138,6 +140,18 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly nuevoMensajeSoporte = signal('');
   readonly enviandoRespuestaSoporte = signal(false);
   readonly comprobandoReciente = signal(false);
+  readonly asistentesDisponibles = [
+    { id: 'aac-001' as AsistenteId, nombre: 'Catálogo', descripcion: 'Consulta productos, categorías, precios y disponibilidad registrados.' },
+    { id: 'aac-002' as AsistenteId, nombre: 'Seguimiento', descripcion: 'Consulta el estado de sus pedidos propios.' },
+    { id: 'aac-003' as AsistenteId, nombre: 'Soporte', descripcion: 'Orientación de ayuda y contacto con atención humana.' },
+  ];
+  readonly limiteMensajeAsistente = LIMITE_MENSAJE_ASISTENTE;
+  readonly asistenteActivo = signal<AsistenteId>('aac-001');
+  readonly mensajeAsistente = signal('');
+  readonly avisoAsistente = signal('');
+  readonly enviandoAsistente = computed(() => this.asistentesApi.enviando() !== null);
+  readonly historialAsistente = computed(() => this.asistentesApi.historiales()[this.asistenteActivo()]);
+  readonly nombreAsistenteActivo = computed(() => this.asistentesDisponibles.find((a) => a.id === this.asistenteActivo())?.nombre ?? '');
   readonly vigencia = computed(() => {
     const segundos = this.segundos();
     return `${String(Math.floor(segundos / 60)).padStart(2, '0')}:${String(segundos % 60).padStart(2, '0')}`;
@@ -168,6 +182,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private consultaDetalleProducto = 0;
   private consultaSoporte = 0;
   private consultaDetalleSoporte = 0;
+  private consultaAsistente = 0;
   private busquedaTimer: ReturnType<typeof setTimeout> | null = null;
   private revalidandoCarrito = false;
   private origenAmpliar: HTMLElement | null = null;
@@ -214,6 +229,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.consultaDetalleProducto++;
     this.consultaSoporte++;
     this.consultaDetalleSoporte++;
+    this.consultaAsistente++;
     if (this.busquedaTimer) clearTimeout(this.busquedaTimer);
     if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
     if (this.reloj) clearInterval(this.reloj);
@@ -294,6 +310,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.limpiarCarritoFinalizado();
     this.reiniciarNotificaciones();
     this.reiniciarSoporte();
+    this.reiniciarAsistentes();
     await this.sesion.cerrar();
     await this.router.navigateByUrl('/acceso');
   }
@@ -833,6 +850,82 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.avisoDetalleSoporte.set('');
     this.nuevoMensajeSoporte.set('');
     this.enviandoRespuestaSoporte.set(false);
+  }
+
+  verAsistentes(): void {
+    if (this.procesando() || this.confirmarCierre()) return;
+    this.asistentesApi.sincronizarTitular();
+    this.vista.set('asistentes');
+  }
+
+  seleccionarAsistente(id: AsistenteId): void {
+    if (!ASISTENTES_IDS.includes(id) || this.enviandoAsistente() || this.asistenteActivo() === id) return;
+    this.asistenteActivo.set(id);
+    this.mensajeAsistente.set('');
+    this.avisoAsistente.set('');
+  }
+
+  async enviarAsistente(): Promise<void> {
+    if (this.enviandoAsistente()) return;
+    const mensaje = this.mensajeAsistente();
+    if (!mensajeAsistenteValido(mensaje)) {
+      this.avisoAsistente.set(`El mensaje debe tener entre 1 y ${LIMITE_MENSAJE_ASISTENTE} caracteres y no puede contener saltos de línea.`);
+      return;
+    }
+    const actual = ++this.consultaAsistente;
+    const sujeto = this.sesion.sujeto;
+    this.avisoAsistente.set('');
+    try {
+      await this.asistentesApi.consultar(this.asistenteActivo(), mensaje);
+      if (actual !== this.consultaAsistente || sujeto !== this.sesion.sujeto) return;
+      this.mensajeAsistente.set('');
+    } catch (error) {
+      if (actual !== this.consultaAsistente) return;
+      this.errorAsistente(error);
+    }
+  }
+
+  crearSolicitudDesdeAsistente(): void {
+    if (this.procesando() || this.confirmarCierre() || this.enviandoSoporte()) return;
+    this.vista.set('ayuda');
+    this.abrirNuevaSolicitud();
+  }
+
+  private errorAsistente(error: unknown): void {
+    if (error instanceof AsistenteError && (error.estado === 401 || error.codigo === 'sesion_reemplazada')) {
+      this.reiniciarAsistentes();
+      this.avisoAsistente.set('La sesión cambió o caducó. Inicie sesión para usar los asistentes.');
+      void this.router.navigateByUrl('/acceso');
+      return;
+    }
+    const espera = error instanceof AsistenteError ? error.esperaSegundos : null;
+    const tiempo = espera !== null ? ` Podrá volver a intentarlo en ${espera} ${espera === 1 ? 'segundo' : 'segundos'}.` : '';
+    this.avisoAsistente.set(
+      error instanceof AsistenteError && error.estado === 409 && error.codigo === 'fuera_de_dominio'
+        ? 'Esa consulta está fuera del ámbito de este asistente. Reformúlela o elija otro asistente.' :
+      error instanceof AsistenteError && error.estado === 429 && error.codigo === 'presupuesto_agotado'
+        ? `El asistente alcanzó su límite de uso por ahora.${tiempo || ' Inténtelo más tarde.'}` :
+      error instanceof AsistenteError && error.estado === 429
+        ? `Ha enviado demasiadas consultas.${tiempo || ' Espere un momento antes de volver a intentarlo.'}` :
+      error instanceof AsistenteError && error.estado === 503 && error.codigo === 'asistente_no_configurado'
+        ? 'El asistente aún no está disponible.' :
+      error instanceof AsistenteError && error.estado === 503
+        ? 'El servicio no está disponible. Reintente la consulta.' :
+      error instanceof AsistenteError && error.estado === 403
+        ? 'Su sesión no tiene permiso para usar los asistentes.' :
+      error instanceof AsistenteError && (error.estado === 400 || error.estado === 413)
+        ? 'El mensaje no es válido.' :
+      error instanceof AsistenteError && error.estado === 0 && error.codigo === 'sin_conexion'
+        ? 'No hay conexión con el servicio. Inténtelo de nuevo.' :
+      'No se pudo consultar al asistente. Inténtelo más tarde.');
+  }
+
+  private reiniciarAsistentes(): void {
+    this.consultaAsistente++;
+    this.asistentesApi.limpiar();
+    this.asistenteActivo.set('aac-001');
+    this.mensajeAsistente.set('');
+    this.avisoAsistente.set('');
   }
 
   /** Pulsar de nuevo el orden activo vuelve al orden original. */

@@ -7,6 +7,7 @@
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre() || cancelandoPedido() || guardada?.fase === 'enviando' || guardada?.fase === 'resultado_desconocido'" (click)="verSeguimiento()">Mis pedidos</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verNotificaciones()">Notificaciones ({{ noLeidas() }})</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verAyuda()">Ayuda</button>
+      <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verAsistentes()">Asistentes</button>
       <button type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="verCuenta()">Mi cuenta</button>
       <button #botonCerrarSesion type="button" class="enlace" [disabled]="procesando() || confirmarCierre()" (click)="cerrarSesion()">Cerrar sesión</button>
     </header>
@@ -417,6 +418,40 @@
             }
           }
         }
+      </section>
+    } @else if (vista() === 'asistentes') {
+      <section class="compra" aria-labelledby="titulo-asistentes">
+        <h1 id="titulo-asistentes">Asistentes</h1>
+        <p>Las respuestas las genera un asistente de IA con la información registrada. La conversación no se guarda: se conserva solo mientras la sesión esté abierta.</p>
+        <nav aria-label="Asistentes disponibles">
+          @for (a of asistentesDisponibles; track a.id) {
+            <button type="button" class="chip" [class.activa]="asistenteActivo() === a.id" [attr.aria-pressed]="asistenteActivo() === a.id" [disabled]="enviandoAsistente()" (click)="seleccionarAsistente(a.id)">{{ a.nombre }}</button>
+          }
+        </nav>
+        @for (a of asistentesDisponibles; track a.id) {
+          @if (asistenteActivo() === a.id) { <p>{{ a.descripcion }}</p> }
+        }
+        <div role="log" aria-live="polite" aria-label="Conversación con el asistente {{ nombreAsistenteActivo() }}">
+          @for (m of historialAsistente(); track $index) {
+            <article class="linea">
+              <strong>{{ m.autor === 'usuario' ? 'Tú' : m.origen === 'sistema' ? 'Mensaje del sistema' : 'Asistente de IA · ' + nombreAsistenteActivo() }}</strong>
+              <p>{{ m.texto }}</p>
+              @if (m.derivacion) {
+                <button type="button" [disabled]="enviandoAsistente()" (click)="crearSolicitudDesdeAsistente()">Crear solicitud de soporte</button>
+              }
+            </article>
+          } @empty {
+            <p>Todavía no hay mensajes con este asistente.</p>
+          }
+        </div>
+        @if (enviandoAsistente()) { <p role="status">Esperando la respuesta del asistente de IA…</p> }
+        @if (avisoAsistente()) { <p role="alert">{{ avisoAsistente() }}</p> }
+        <form (submit)="$event.preventDefault(); enviarAsistente()">
+          <label for="asistente-mensaje">Mensaje para el asistente {{ nombreAsistenteActivo() }}</label>
+          <input id="asistente-mensaje" type="text" autocomplete="off" [attr.maxlength]="limiteMensajeAsistente" [value]="mensajeAsistente()" [disabled]="enviandoAsistente()" (input)="mensajeAsistente.set($any($event.target).value)" />
+          <p>{{ mensajeAsistente().length }} / {{ limiteMensajeAsistente }}</p>
+          <button type="submit" [disabled]="enviandoAsistente()">{{ enviandoAsistente() ? 'Enviando…' : 'Enviar' }}</button>
+        </form>
       </section>
     } @else {
       <section class="compra" [attr.aria-label]="cotizacion()?.modalidad_entrega === 'domicilio' ? 'Registro de pedido a domicilio' : 'Registro de pedido para retiro'">

@@ -11,6 +11,7 @@ import { NotificacionesService, NotificacionError } from './notificaciones.servi
 import { CatalogoPublicoService, CatalogoError, type ProductoPublico } from './catalogo-publico.service';
 import { PushBeamsService, type EstadoPush } from './push-beams.service';
 import { SoporteService, SoporteError } from './soporte.service';
+import { AsistentesService, AsistenteError, type AsistenteId, type HistorialesAsistentes } from './asistentes.service';
 
 // DOBLES DECLARADOS de E17/E1 y sesión. Las pruebas NO comprueban una integración Backend real.
 const cotizacion = {
@@ -32,6 +33,19 @@ describe('TiendaPage · retiro y efectivo', () => {
   const estadoPushDoble = signal<EstadoPush>('no_configurado');
   const pushApi = { estado: estadoPushDoble.asReadonly(), iniciar: vi.fn(), activar: vi.fn(), desactivar: vi.fn() };
   const soporteApi = { crear: vi.fn(), listar: vi.fn(), detalle: vi.fn(), responder: vi.fn() };
+  const historialesVacios = (): HistorialesAsistentes => ({ 'aac-001': [], 'aac-002': [], 'aac-003': [] });
+  const historialesDoble = signal<HistorialesAsistentes>(historialesVacios());
+  const enviandoDoble = signal<AsistenteId | null>(null);
+  const asistentesApi = { historiales: historialesDoble.asReadonly(), enviando: enviandoDoble.asReadonly(),
+    consultar: vi.fn(), limpiar: vi.fn(), sincronizarTitular: vi.fn() };
+  const responderAsistente = (respuesta: { origen: 'asistente_ia' | 'sistema'; texto: string; derivacion?: { tipo: 'soporte'; accion: 'crear_solicitud' } }) =>
+    async (asistente: AsistenteId, mensaje: string) => {
+      const derivacion = respuesta.derivacion ?? null;
+      historialesDoble.update((h) => ({ ...h, [asistente]: [...h[asistente],
+        { autor: 'usuario' as const, texto: mensaje.trim(), origen: null, derivacion: null },
+        { autor: 'asistente' as const, texto: respuesta.texto, origen: respuesta.origen, derivacion }] }));
+      return { respuesta: respuesta.texto, asistente, origen: respuesta.origen, derivacion };
+    };
   const solicitudSoporte = { id_solicitud: '8', asunto: 'No llegó mi pedido', estado: 'pendiente' as const, id_pedido: null, fecha: '2027-01-16T09:00:00.000Z', actualizada_en: '2027-01-16T09:00:00.000Z' };
   const detalleSoporte = { ...solicitudSoporte, descripcion: 'El pedido no llegó a la hora acordada.', respuestas: [] as { autor: 'Tú' | 'Atención'; mensaje: string; fecha: string }[] };
   const notificacion = { id_notificacion: '6', titulo: 'Pedido nuevo', mensaje: 'Se registró el pedido PED-0006.', tipo: 'pedido_nuevo', leida: false, fecha: '2027-01-16T09:00:00.000Z' };
@@ -71,7 +85,12 @@ describe('TiendaPage · retiro y efectivo', () => {
     soporteApi.listar.mockReset().mockResolvedValue({ datos: [solicitudSoporte], paginacion: { pagina: 1, limite: 20, total: 1 } });
     soporteApi.detalle.mockReset().mockResolvedValue(detalleSoporte);
     soporteApi.responder.mockReset().mockResolvedValue({ id_respuesta: '3', estado: 'pendiente', fecha: '2027-01-16T09:05:00.000Z' });
-    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }, { provide: PushBeamsService, useValue: pushApi }, { provide: SoporteService, useValue: soporteApi }] });
+    historialesDoble.set(historialesVacios());
+    enviandoDoble.set(null);
+    asistentesApi.consultar.mockReset().mockImplementation(responderAsistente({ origen: 'asistente_ia', texto: 'Respuesta de prueba' }));
+    asistentesApi.limpiar.mockReset().mockImplementation(() => { historialesDoble.set(historialesVacios()); enviandoDoble.set(null); });
+    asistentesApi.sincronizarTitular.mockReset();
+    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }, { provide: PushBeamsService, useValue: pushApi }, { provide: SoporteService, useValue: soporteApi }, { provide: AsistentesService, useValue: asistentesApi }] });
   });
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
 
@@ -521,6 +540,155 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(pagina.solicitudesSoporte()).toEqual([]);
     expect(pagina.vistaAyuda()).toBe('lista');
     expect(pagina.filtroSoporte()).toBe('');
+  });
+
+  async function abrirAsistentes() {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    pagina.verAsistentes();
+    fixture.detectChanges();
+    const raiz = fixture.nativeElement as HTMLElement;
+    const boton = (texto: string) => Array.from(raiz.querySelectorAll('button')).find((b) => b.textContent?.trim() === texto);
+    return { fixture, pagina, raiz, boton };
+  }
+
+  it('el encabezado ofrece «Asistentes» y la vista muestra Catálogo, Seguimiento y Soporte con identificación de IA', async () => {
+    const { fixture, pagina, raiz, boton } = await abrirAsistentes();
+    expect(pagina.vista()).toBe('asistentes');
+    expect(asistentesApi.sincronizarTitular).toHaveBeenCalled();
+    expect(raiz.querySelector('header')?.textContent).toContain('Asistentes');
+    expect(boton('Catálogo')).toBeDefined();
+    expect(boton('Seguimiento')).toBeDefined();
+    expect(boton('Soporte')).toBeDefined();
+    expect(raiz.textContent).toContain('asistente de IA');
+    expect(raiz.textContent).toContain('Todavía no hay mensajes con este asistente.');
+    expect((raiz.querySelector('#asistente-mensaje') as HTMLInputElement).getAttribute('maxlength')).toBe('500');
+    pagina.seleccionarAsistente('aac-002');
+    fixture.detectChanges();
+    expect(pagina.asistenteActivo()).toBe('aac-002');
+    expect(raiz.querySelector('label[for="asistente-mensaje"]')?.textContent).toContain('Seguimiento');
+  });
+
+  it('envía el mensaje al asistente activo, muestra el historial y limpia el campo', async () => {
+    const { fixture, pagina, raiz } = await abrirAsistentes();
+    pagina.mensajeAsistente.set('  ¿Qué productos hay?  ');
+    await pagina.enviarAsistente();
+    fixture.detectChanges();
+    expect(asistentesApi.consultar).toHaveBeenCalledWith('aac-001', '  ¿Qué productos hay?  ');
+    expect(pagina.mensajeAsistente()).toBe('');
+    expect(pagina.avisoAsistente()).toBe('');
+    expect(raiz.querySelector('[role="log"]')?.textContent).toContain('¿Qué productos hay?');
+    expect(raiz.querySelector('[role="log"]')?.textContent).toContain('Respuesta de prueba');
+    expect(raiz.querySelector('[role="log"]')?.textContent).toContain('Asistente de IA · Catálogo');
+    expect(raiz.textContent).not.toContain('Crear solicitud de soporte');
+  });
+
+  it('un mensaje de sistema se identifica como tal y no se llama al servicio con entrada no válida', async () => {
+    asistentesApi.consultar.mockImplementation(responderAsistente({ origen: 'sistema', texto: 'Texto controlado' }));
+    const { fixture, pagina, raiz } = await abrirAsistentes();
+    pagina.mensajeAsistente.set('   ');
+    await pagina.enviarAsistente();
+    pagina.mensajeAsistente.set('a'.repeat(501));
+    await pagina.enviarAsistente();
+    pagina.mensajeAsistente.set('uno\ndos');
+    await pagina.enviarAsistente();
+    expect(asistentesApi.consultar).not.toHaveBeenCalled();
+    expect(pagina.avisoAsistente()).toContain('entre 1 y 500 caracteres');
+    pagina.mensajeAsistente.set('Hola');
+    await pagina.enviarAsistente();
+    fixture.detectChanges();
+    expect(raiz.querySelector('[role="log"]')?.textContent).toContain('Mensaje del sistema');
+  });
+
+  it('muestra la espera, bloquea el envío y el cambio de asistente mientras consulta', async () => {
+    let liberar: () => void = () => undefined;
+    asistentesApi.consultar.mockImplementation(() => new Promise((resolver) => { enviandoDoble.set('aac-001'); liberar = () => { enviandoDoble.set(null); resolver({}); }; }));
+    const { fixture, pagina, raiz, boton } = await abrirAsistentes();
+    pagina.mensajeAsistente.set('Hola');
+    const envio = pagina.enviarAsistente();
+    fixture.detectChanges();
+    expect(raiz.querySelector('[role="status"]')?.textContent).toContain('Esperando la respuesta del asistente de IA');
+    expect((boton('Enviando…') as HTMLButtonElement).disabled).toBe(true);
+    expect((boton('Soporte') as HTMLButtonElement).disabled).toBe(true);
+    await pagina.enviarAsistente();
+    pagina.seleccionarAsistente('aac-003');
+    expect(asistentesApi.consultar).toHaveBeenCalledOnce();
+    expect(pagina.asistenteActivo()).toBe('aac-001');
+    liberar();
+    await envio;
+  });
+
+  it.each([
+    ['409 fuera de dominio', new AsistenteError(409, 'fuera_de_dominio'), 'fuera del ámbito de este asistente'],
+    ['429 demasiadas solicitudes con espera', new AsistenteError(429, 'demasiadas_solicitudes', 30), 'Podrá volver a intentarlo en 30 segundos.'],
+    ['429 demasiadas solicitudes con 1 segundo', new AsistenteError(429, 'demasiadas_solicitudes', 1), 'en 1 segundo.'],
+    ['429 demasiadas solicitudes sin cabecera', new AsistenteError(429, 'demasiadas_solicitudes'), 'Espere un momento'],
+    ['429 presupuesto agotado', new AsistenteError(429, 'presupuesto_agotado'), 'límite de uso'],
+    ['503 asistente no configurado', new AsistenteError(503, 'asistente_no_configurado'), 'El asistente aún no está disponible.'],
+    ['503 genérico', new AsistenteError(503, 'asistente_no_disponible'), 'El servicio no está disponible. Reintente la consulta.'],
+    ['503 sin cuerpo', new AsistenteError(503, 'no_disponible'), 'El servicio no está disponible.'],
+    ['403 sin permiso', new AsistenteError(403, 'sin_permiso'), 'no tiene permiso'],
+    ['sin conexión', new AsistenteError(0, 'sin_conexion'), 'No hay conexión'],
+  ])('error %s: mensaje en español, conserva el texto escrito y no cierra la sesión', async (_nombre, error, texto) => {
+    asistentesApi.consultar.mockRejectedValueOnce(error);
+    const { fixture, pagina, raiz } = await abrirAsistentes();
+    const navegar = TestBed.inject(Router).navigateByUrl as unknown as ReturnType<typeof vi.fn>;
+    pagina.mensajeAsistente.set('Hola');
+    await pagina.enviarAsistente();
+    fixture.detectChanges();
+    expect(pagina.avisoAsistente()).toContain(texto);
+    expect(raiz.querySelector('[role="alert"]')?.textContent).toContain(texto);
+    expect(pagina.mensajeAsistente()).toBe('Hola');
+    expect(asistentesApi.limpiar).not.toHaveBeenCalled();
+    expect(navegar).not.toHaveBeenCalled();
+    expect(sesion.cerrar).not.toHaveBeenCalled();
+  });
+
+  it('401 limpia los asistentes, avisa y vuelve a acceso', async () => {
+    asistentesApi.consultar.mockRejectedValueOnce(new AsistenteError(401, 'sesion_no_valida'));
+    const { pagina } = await abrirAsistentes();
+    pagina.mensajeAsistente.set('Hola');
+    await pagina.enviarAsistente();
+    expect(asistentesApi.limpiar).toHaveBeenCalled();
+    expect(pagina.avisoAsistente()).toContain('sesión cambió o caducó');
+    expect(pagina.mensajeAsistente()).toBe('');
+    expect(TestBed.inject(Router).navigateByUrl).toHaveBeenCalledWith('/acceso');
+  });
+
+  it('la derivación de AAC-003 muestra «Crear solicitud de soporte» y abre la nueva solicitud sin crearla', async () => {
+    asistentesApi.consultar.mockImplementation(responderAsistente({ origen: 'sistema', texto: 'Texto de derivación', derivacion: { tipo: 'soporte', accion: 'crear_solicitud' } }));
+    const { fixture, pagina, raiz, boton } = await abrirAsistentes();
+    pagina.seleccionarAsistente('aac-003');
+    pagina.mensajeAsistente.set('Necesito hablar con alguien');
+    await pagina.enviarAsistente();
+    fixture.detectChanges();
+    expect(asistentesApi.consultar).toHaveBeenCalledWith('aac-003', 'Necesito hablar con alguien');
+    const crear = boton('Crear solicitud de soporte');
+    expect(crear).toBeDefined();
+    crear?.click();
+    fixture.detectChanges();
+    expect(pagina.vista()).toBe('ayuda');
+    expect(pagina.vistaAyuda()).toBe('nueva');
+    expect(raiz.querySelector('#soporte-asunto')).not.toBeNull();
+    expect(soporteApi.crear).not.toHaveBeenCalled();
+  });
+
+  it('cerrar sesión limpia los asistentes', async () => {
+    const { pagina } = await abrirAsistentes();
+    pagina.mensajeAsistente.set('Hola');
+    await pagina.enviarAsistente();
+    expect(asistentesApi.historiales()['aac-001']).toHaveLength(2);
+    pagina.seleccionarAsistente('aac-002');
+    pagina.mensajeAsistente.set('Pendiente de enviar');
+    await pagina.cerrarSesion();
+    expect(asistentesApi.limpiar).toHaveBeenCalled();
+    expect(asistentesApi.historiales()['aac-001']).toEqual([]);
+    expect(pagina.asistenteActivo()).toBe('aac-001');
+    expect(pagina.mensajeAsistente()).toBe('');
+    expect(sesion.cerrar).toHaveBeenCalled();
   });
 
   async function abrirBandeja() {
