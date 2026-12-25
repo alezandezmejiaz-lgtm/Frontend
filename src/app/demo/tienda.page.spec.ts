@@ -11,6 +11,8 @@ import { NotificacionesService, NotificacionError } from './notificaciones.servi
 import { CatalogoPublicoService, CatalogoError, type ProductoPublico } from './catalogo-publico.service';
 import { PushBeamsService, type EstadoPush } from './push-beams.service';
 import { SoporteService, SoporteError } from './soporte.service';
+import { COMPROBANTE_CAPACIDADES, COMPROBANTE_WORKER } from './comprobante-compresion.service';
+import type { CapacidadesImagen } from './comprobante-compresion';
 import { AsistentesService, AsistenteError, type AsistenteId, type HistorialesAsistentes } from './asistentes.service';
 
 // DOBLES DECLARADOS de E17/E1 y sesión. Las pruebas NO comprueban una integración Backend real.
@@ -46,6 +48,8 @@ describe('TiendaPage · retiro y efectivo', () => {
         { autor: 'asistente' as const, texto: respuesta.texto, origen: respuesta.origen, derivacion }] }));
       return { respuesta: respuesta.texto, asistente, origen: respuesta.origen, derivacion };
     };
+  let workerFabrica: () => Worker | null = () => null;
+  let capacidadesDoble: CapacidadesImagen | null = null;
   const solicitudSoporte = { id_solicitud: '8', asunto: 'No llegó mi pedido', estado: 'pendiente' as const, id_pedido: null, fecha: '2027-01-16T09:00:00.000Z', actualizada_en: '2027-01-16T09:00:00.000Z' };
   const detalleSoporte = { ...solicitudSoporte, descripcion: 'El pedido no llegó a la hora acordada.', respuestas: [] as { autor: 'Tú' | 'Atención'; mensaje: string; fecha: string }[] };
   const notificacion = { id_notificacion: '6', titulo: 'Pedido nuevo', mensaje: 'Se registró el pedido PED-0006.', tipo: 'pedido_nuevo', leida: false, fecha: '2027-01-16T09:00:00.000Z' };
@@ -92,7 +96,9 @@ describe('TiendaPage · retiro y efectivo', () => {
     asistentesApi.enviarVoz.mockReset().mockImplementation((asistente: AsistenteId) => responderAsistente({ origen: 'asistente_ia', texto: 'Respuesta a la voz' })(asistente, 'Mensaje de voz'));
     asistentesApi.limpiar.mockReset().mockImplementation(() => { historialesDoble.set(historialesVacios()); enviandoDoble.set(null); });
     asistentesApi.sincronizarTitular.mockReset();
-    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }, { provide: PushBeamsService, useValue: pushApi }, { provide: SoporteService, useValue: soporteApi }, { provide: AsistentesService, useValue: asistentesApi }] });
+    workerFabrica = () => null;
+    capacidadesDoble = null;
+    TestBed.configureTestingModule({ providers: [{ provide: COMPROBANTE_WORKER, useValue: () => workerFabrica() }, { provide: COMPROBANTE_CAPACIDADES, useValue: () => capacidadesDoble }, provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }, { provide: PushBeamsService, useValue: pushApi }, { provide: SoporteService, useValue: soporteApi }, { provide: AsistentesService, useValue: asistentesApi }] });
   });
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
 
@@ -181,7 +187,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     pagina.seleccionarComprobante({ target: { files: [new File([new Uint8Array(6 * 1024 * 1024)], 'grande.png', { type: 'image/png' })], value: 'x' } } as unknown as Event);
     expect(pagina.comprobante()).toBeNull();
     pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'comprobante.jpg', { type: 'image/jpeg' })], value: 'x' } } as unknown as Event);
-    expect(pagina.comprobante()?.name).toBe('comprobante.jpg');
+    await vi.waitFor(() => expect(pagina.comprobante()?.name).toBe('comprobante.jpg'));
     expect(pagina.previsualizacionComprobante()).toBe('blob:imagen-1');
     expect(pagina.avisoComprobante()).toBe('');
     pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'comprobante.pdf', { type: 'application/pdf' })], value: 'x' } } as unknown as Event);
@@ -199,6 +205,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:imagen-2');
     pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'c.jpg', { type: 'image/jpeg' })], value: 'x' } } as unknown as Event);
+    await vi.waitFor(() => expect(pagina.comprobante()).not.toBeNull());
     fixture.detectChanges();
     const origen = (fixture.nativeElement as HTMLElement).querySelector('button') as HTMLButtonElement;
     origen.focus();
@@ -234,6 +241,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:imagen-3');
     const archivo = new File(['x'], 'c.jpg', { type: 'image/jpeg' });
     pagina.seleccionarComprobante({ target: { files: [archivo], value: 'x' } } as unknown as Event);
+    await vi.waitFor(() => expect(pagina.comprobante()).toBe(archivo));
     pagina.continuar('revision');
     fixture.detectChanges();
     let boton = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((b) => b.textContent?.includes('Comprar productos')) as HTMLButtonElement;
@@ -257,6 +265,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     pagina.referenciaPago.set('REF-300');
     const archivo = new File(['x'], 'c.png', { type: 'image/png' });
     pagina.seleccionarComprobante({ target: { files: [archivo], value: 'x' } } as unknown as Event);
+    await vi.waitFor(() => expect(pagina.comprobante()).toBe(archivo));
     pagina.continuar('revision');
     servicio.registrarBancaMovil.mockRejectedValueOnce(new PedidoError(413, 'archivo_demasiado_grande'));
     await pagina.registrar();
@@ -275,6 +284,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
     pagina.referenciaPago.set('REF-400');
     pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'c.png', { type: 'image/png' })], value: 'x' } } as unknown as Event);
+    await vi.waitFor(() => expect(pagina.comprobante()).not.toBeNull());
     pagina.continuar('revision');
     servicio.registrarBancaMovil.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
     await pagina.registrar();
@@ -289,10 +299,135 @@ describe('TiendaPage · retiro y efectivo', () => {
     pagina.referenciaPago.set('REF-500');
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:imagen-4');
     pagina.seleccionarComprobante({ target: { files: [new File(['x'], 'c.png', { type: 'image/png' })], value: 'x' } } as unknown as Event);
+    await vi.waitFor(() => expect(pagina.comprobante()).not.toBeNull());
     pagina.vista.set('carrito');
     await pagina.cotizar();
     expect(pagina.metodoPago()).toBe('efectivo');
     expect(pagina.referenciaPago()).toBe('');
+    expect(pagina.comprobante()).toBeNull();
+  });
+
+  class WorkerComprobanteDoble {
+    static instancias: WorkerComprobanteDoble[] = [];
+    mensajes: unknown[] = [];
+    terminado = false;
+    onmessage: ((evento: { data: unknown }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onmessageerror: (() => void) | null = null;
+    constructor() { WorkerComprobanteDoble.instancias.push(this); }
+    postMessage(mensaje: unknown) { this.mensajes.push(mensaje); }
+    terminate() { this.terminado = true; }
+    responder(respuesta: unknown) { this.onmessage?.({ data: respuesta }); }
+  }
+
+  async function hastaComprobante() {
+    const contexto = await hastaPago();
+    contexto.pagina.seleccionarMetodoPago('banca_movil');
+    await vi.waitFor(() => expect(contexto.pagina.cargandoDatosBancarios()).toBe(false));
+    contexto.pagina.referenciaPago.set('REF-600');
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:imagen-5');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const elegir = (archivo: File) => contexto.pagina.seleccionarComprobante({ target: { files: [archivo], value: 'x' } } as unknown as Event);
+    return { ...contexto, elegir };
+  }
+
+  it('comprobante: con Worker muestra «Preparando comprobante…», bloquea el envío y entrega el JPEG comprimido con tamaños reales', async () => {
+    WorkerComprobanteDoble.instancias = [];
+    workerFabrica = () => new WorkerComprobanteDoble() as unknown as Worker;
+    const { fixture, pagina, elegir } = await hastaComprobante();
+    elegir(new File([new Uint8Array(2 * 1024 * 1024)], 'foto.png', { type: 'image/png' }));
+    fixture.detectChanges();
+    expect(pagina.preparandoComprobante()).toBe(true);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Preparando comprobante…');
+    expect(pagina.bancaMovilLista()).toBe(false);
+    pagina.continuar('revision');
+    await pagina.registrar();
+    expect(servicio.registrarBancaMovil).not.toHaveBeenCalled();
+    const worker = WorkerComprobanteDoble.instancias[0];
+    expect(worker.mensajes).toHaveLength(1);
+    const enviado = worker.mensajes[0] as Record<string, unknown>;
+    expect(Object.keys(enviado).sort()).toEqual(['archivo', 'id', 'nombre', 'tipo']);
+    worker.responder({ id: enviado['id'], estado: 'comprimido', blob: new Blob([new Uint8Array(500 * 1024)], { type: 'image/jpeg' }) });
+    await vi.waitFor(() => expect(pagina.preparandoComprobante()).toBe(false));
+    fixture.detectChanges();
+    expect(pagina.comprobante()?.name).toBe('foto.jpg');
+    expect(pagina.comprobante()?.type).toBe('image/jpeg');
+    expect(pagina.bancaMovilLista()).toBe(true);
+    expect(worker.terminado).toBe(true);
+    pagina.vista.set('pago');
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Tamaño antes: 2.00 MB · después: 0.49 MB');
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('Procesamiento en el hilo principal');
+  });
+
+  it('comprobante: sin Worker usa el hilo principal con el indicador y conserva el original si no mejora', async () => {
+    capacidadesDoble = {
+      crearMapa: async () => ({ width: 1000, height: 800 }),
+      crearLienzo: () => ({ dibujar: () => undefined, aBlob: async () => new Blob(['x'], { type: 'image/jpeg' }) }),
+    };
+    const { fixture, pagina, elegir } = await hastaComprobante();
+    const grande = new File([new Uint8Array(1600 * 1024)], 'ticket.jpg', { type: 'image/jpeg' });
+    elegir(grande);
+    await vi.waitFor(() => expect(pagina.preparandoComprobante()).toBe(false));
+    fixture.detectChanges();
+    expect(pagina.comprobante()?.name).toBe('ticket.jpg');
+    expect(pagina.comprobante()?.size).toBeLessThan(grande.size);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Procesamiento en el hilo principal');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Tamaño antes: 1.56 MB');
+    const pequeno = new File(['x'], 'pequeno.jpg', { type: 'image/jpeg' });
+    elegir(pequeno);
+    await vi.waitFor(() => expect(pagina.comprobante()).toBe(pequeno));
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('Tamaño antes');
+  });
+
+  it('comprobante: sin Worker ni capacidades de imagen conserva el original e indica «Sin compresión disponible»', async () => {
+    const { fixture, pagina, elegir } = await hastaComprobante();
+    const original = new File([new Uint8Array(1700 * 1024)], 'ticket.png', { type: 'image/png' });
+    elegir(original);
+    await vi.waitFor(() => expect(pagina.preparandoComprobante()).toBe(false));
+    fixture.detectChanges();
+    expect(pagina.comprobante()).toBe(original);
+    expect(pagina.modoPreparacion()).toBe('sin_compresion');
+    const texto = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(texto).toContain('Sin compresión disponible');
+    expect(texto).not.toContain('Tamaño antes');
+    expect(pagina.bancaMovilLista()).toBe(true);
+  });
+
+  it('comprobante: un error del Worker pasa al hilo principal y un PDF se acepta al instante sin preparación', async () => {
+    WorkerComprobanteDoble.instancias = [];
+    workerFabrica = () => new WorkerComprobanteDoble() as unknown as Worker;
+    capacidadesDoble = {
+      crearMapa: async () => ({ width: 3000, height: 2000 }),
+      crearLienzo: () => ({ dibujar: () => undefined, aBlob: async () => new Blob([new Uint8Array(1024)], { type: 'image/jpeg' }) }),
+    };
+    const { pagina, elegir } = await hastaComprobante();
+    elegir(new File([new Uint8Array(100 * 1024)], 'ancha.png', { type: 'image/png' }));
+    WorkerComprobanteDoble.instancias[0].onerror?.();
+    await vi.waitFor(() => expect(pagina.preparandoComprobante()).toBe(false));
+    expect(pagina.comprobante()?.name).toBe('ancha.jpg');
+    expect(pagina.modoPreparacion()).toBe('hilo_principal');
+    const pdf = new File(['x'], 'comprobante.pdf', { type: 'application/pdf' });
+    elegir(pdf);
+    expect(pagina.preparandoComprobante()).toBe(false);
+    expect(pagina.comprobante()).toBe(pdf);
+    expect(pagina.modoPreparacion()).toBeNull();
+    expect(WorkerComprobanteDoble.instancias).toHaveLength(1);
+  });
+
+  it('comprobante: quitar durante la preparación la cancela, termina el Worker y descarta la respuesta tardía', async () => {
+    WorkerComprobanteDoble.instancias = [];
+    workerFabrica = () => new WorkerComprobanteDoble() as unknown as Worker;
+    const { pagina, elegir } = await hastaComprobante();
+    elegir(new File([new Uint8Array(2 * 1024 * 1024)], 'foto.png', { type: 'image/png' }));
+    const worker = WorkerComprobanteDoble.instancias[0];
+    const id = (worker.mensajes[0] as { id: number }).id;
+    pagina.quitarComprobante();
+    expect(pagina.preparandoComprobante()).toBe(false);
+    await vi.waitFor(() => expect(worker.terminado).toBe(true));
+    worker.responder({ id, estado: 'comprimido', blob: new Blob(['x'], { type: 'image/jpeg' }) });
+    await Promise.resolve();
     expect(pagina.comprobante()).toBeNull();
   });
 

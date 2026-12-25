@@ -11,6 +11,7 @@ import { NotificacionesService, NotificacionError, type Notificacion } from './n
 import { PushBeamsService } from './push-beams.service';
 import { CatalogoPublicoService, CatalogoError, type Categoria, type ProductoPublico } from './catalogo-publico.service';
 import { SoporteService, SoporteError, type SolicitudSoporte, type DetalleSolicitud, type EstadoSoporte } from './soporte.service';
+import { ComprobanteCompresionService, type ModoPreparacion, type ResultadoPreparacion } from './comprobante-compresion.service';
 import { AsistentesService, AsistenteError, ASISTENTES_IDS, LIMITE_MENSAJE_ASISTENTE, MAXIMO_BYTES_AUDIO, MAXIMO_DURACION_VOZ_MS, grabacionVozDisponible, mensajeAsistenteValido, tipoGrabacionSoportado, type AsistenteId } from './asistentes.service';
 
 export const MENSAJE_EDAD_NO_VERIFICADA = 'Para comprar, su mayoría de edad debe ser verificada de forma presencial por personal autorizado de la licorería. Aún no consta esa verificación en su cuenta.';
@@ -48,6 +49,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly estadoPush = this.push.estado;
   private readonly soporteApi = inject(SoporteService);
   private readonly asistentesApi = inject(AsistentesService);
+  private readonly compresion = inject(ComprobanteCompresionService);
   private readonly injector = inject(Injector);
   private readonly botonCancelarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonCancelarCierre');
   private readonly botonConfirmarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonConfirmarCierre');
@@ -112,12 +114,25 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly comprobante = signal<File | null>(null);
   readonly previsualizacionComprobante = signal<string | null>(null);
   readonly avisoComprobante = signal('');
+  readonly preparandoComprobante = signal(false);
+  readonly modoPreparacion = signal<ModoPreparacion | null>(null);
+  readonly resultadoPreparacion = signal<ResultadoPreparacion | null>(null);
+  readonly avisoModoPreparacion = computed(() => {
+    const modo = this.modoPreparacion();
+    return modo === 'hilo_principal' ? 'Procesamiento en el hilo principal' : modo === 'sin_compresion' ? 'Sin compresión disponible' : '';
+  });
+  readonly tamanosPreparacion = computed(() => {
+    const resultado = this.resultadoPreparacion();
+    if (!resultado || !resultado.comprimido) return '';
+    const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+    return `Tamaño antes: ${mb(resultado.bytesAntes)} · después: ${mb(resultado.bytesDespues)}`;
+  });
   readonly mostrarAmpliado = signal(false);
   readonly referenciaValida = computed(() => {
     const referencia = this.referenciaPago().trim();
     return referencia.length >= 1 && [...referencia].length <= 100 && !/[\p{Cc}]/u.test(referencia);
   });
-  readonly bancaMovilLista = computed(() => this.referenciaValida() && this.comprobante() !== null);
+  readonly bancaMovilLista = computed(() => this.referenciaValida() && this.comprobante() !== null && !this.preparandoComprobante());
   readonly notificaciones = signal<Notificacion[]>([]);
   readonly paginaNotificaciones = signal({ pagina: 1, limite: 20, total: 0 });
   readonly filtroNotificaciones = signal<'todas' | 'no_leidas'>('todas');
@@ -196,6 +211,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   private consultaSoporte = 0;
   private consultaDetalleSoporte = 0;
   private consultaAsistente = 0;
+  private consultaComprobante = 0;
+  private controlPreparacion: AbortController | null = null;
   private consultaContactoEdad = 0;
   private consultaVoz = 0;
   private grabador: MediaRecorder | null = null;
@@ -258,6 +275,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.consultaDetalleSoporte++;
     this.consultaAsistente++;
     this.liberarVoz();
+    this.cancelarPreparacionComprobante();
     if (this.busquedaTimer) clearTimeout(this.busquedaTimer);
     if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
     if (this.reloj) clearInterval(this.reloj);
@@ -567,9 +585,46 @@ export class TiendaPage implements OnInit, OnDestroy {
       return;
     }
     this.avisoComprobante.set('');
+    this.cancelarPreparacionComprobante();
+    if (archivo.type === 'application/pdf') {
+      this.aplicarComprobante(archivo);
+      return;
+    }
+    const control = new AbortController();
+    this.controlPreparacion = control;
+    const actual = ++this.consultaComprobante;
+    this.preparandoComprobante.set(true);
+    this.modoPreparacion.set(null);
+    this.resultadoPreparacion.set(null);
+    void this.compresion.preparar(archivo, { signal: control.signal, alCambiarModo: (modo) => { if (actual === this.consultaComprobante) this.modoPreparacion.set(modo); } })
+      .then((resultado) => {
+        if (actual !== this.consultaComprobante) return;
+        this.modoPreparacion.set(resultado.modo);
+        this.resultadoPreparacion.set(resultado);
+        this.aplicarComprobante(resultado.archivo);
+      }, () => {
+        if (actual !== this.consultaComprobante) return;
+        this.modoPreparacion.set('sin_compresion');
+        this.aplicarComprobante(archivo);
+      })
+      .finally(() => {
+        if (actual === this.consultaComprobante) { this.preparandoComprobante.set(false); this.controlPreparacion = null; }
+      });
+  }
+
+  private aplicarComprobante(archivo: File): void {
     if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
     this.comprobante.set(archivo);
     this.previsualizacionComprobante.set(archivo.type.startsWith('image/') ? URL.createObjectURL(archivo) : null);
+  }
+
+  private cancelarPreparacionComprobante(): void {
+    this.consultaComprobante++;
+    this.controlPreparacion?.abort();
+    this.controlPreparacion = null;
+    this.preparandoComprobante.set(false);
+    this.modoPreparacion.set(null);
+    this.resultadoPreparacion.set(null);
   }
 
   reemplazarComprobante(): void {
@@ -577,6 +632,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   quitarComprobante(): void {
+    this.cancelarPreparacionComprobante();
     if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
     this.comprobante.set(null);
     this.previsualizacionComprobante.set(null);
@@ -1337,6 +1393,7 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   private reiniciarPagoBancaMovil(): void {
     this.consultaDatosBancarios++;
+    this.cancelarPreparacionComprobante();
     if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
     this.metodoPago.set('efectivo');
     this.datosBancarios.set(null);
@@ -1506,7 +1563,7 @@ export class TiendaPage implements OnInit, OnDestroy {
       this.mostrarError('Las observaciones deben tener hasta 500 caracteres, sin caracteres de control.', 'revision'); return;
     }
     const comprobante = this.comprobante();
-    if (this.metodoPago() === 'banca_movil' && (!this.referenciaValida() || !comprobante)) return;
+    if (this.metodoPago() === 'banca_movil' && (!this.referenciaValida() || !comprobante || this.preparandoComprobante())) return;
     this.procesando.set(true);
     this.identidadRevisada = false;
     try {

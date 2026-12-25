@@ -641,6 +641,9 @@
                             <button type="button" (click)="reemplazarComprobante()">Reemplazar</button>
                             <button type="button" class="enlace" (click)="quitarComprobante()">Quitar</button>
                           }
+                          @if (preparandoComprobante()) { <p role="status">Preparando comprobante…</p> }
+                          @if (avisoModoPreparacion()) { <p role="status">{{ avisoModoPreparacion() }}</p> }
+                          @if (tamanosPreparacion()) { <p role="status">{{ tamanosPreparacion() }}</p> }
                           @if (avisoComprobante()) { <p role="alert">{{ avisoComprobante() }}</p> }
                           @if (mostrarAmpliado()) {
                             <div role="dialog" aria-modal="true" aria-labelledby="titulo-ampliar-comprobante" (keydown)="teclaAmpliado($event)">
