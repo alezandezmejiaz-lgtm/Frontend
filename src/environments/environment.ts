@@ -6,6 +6,7 @@ export const environment = {
   production: false,
   // Solo URL pública de API. Android requiere una URL HTTPS accesible desde el dispositivo.
   apiBaseUrl: '/api',
+  pushBeamsInstanceId: '',
 };
 
 /*

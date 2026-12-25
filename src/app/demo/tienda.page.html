@@ -263,6 +263,25 @@
     } @else if (vista() === 'notificaciones') {
       <section class="compra" aria-labelledby="titulo-notificaciones">
         <h1 id="titulo-notificaciones">Notificaciones</h1>
+        @if (estadoPush() !== 'no_configurado' && estadoPush() !== 'no_disponible') {
+          <div aria-label="Avisos en este dispositivo" role="group">
+            @if (estadoPush() === 'activo') {
+              <p role="status">Los avisos están activados en este dispositivo.</p>
+              <button type="button" [disabled]="procesando() || confirmarCierre()" (click)="desactivarAvisos()">Desactivar avisos</button>
+            } @else if (estadoPush() === 'bloqueado') {
+              <p role="status">El navegador bloqueó los avisos. Permítalos en los ajustes del sitio para activarlos.</p>
+            } @else {
+              <button type="button" [disabled]="estadoPush() === 'activando' || procesando() || confirmarCierre()" (click)="activarAvisos()">
+                {{ estadoPush() === 'activando' ? 'Activando avisos…' : 'Activar avisos en este dispositivo' }}
+              </button>
+              @if (estadoPush() === 'pendiente_servidor') {
+                <p role="alert">Los avisos del dispositivo aún no están habilitados.</p>
+              } @else if (estadoPush() === 'error') {
+                <p role="alert">No se pudieron activar los avisos del dispositivo. Inténtelo más tarde.</p>
+              }
+            }
+          </div>
+        }
         <nav aria-label="Filtro de notificaciones">
           <button type="button" class="chip" [class.activa]="filtroNotificaciones() === 'todas'" [attr.aria-pressed]="filtroNotificaciones() === 'todas'" [disabled]="cargandoNotificaciones()" (click)="filtrarNotificaciones('todas')">Todas</button>
           <button type="button" class="chip" [class.activa]="filtroNotificaciones() === 'no_leidas'" [attr.aria-pressed]="filtroNotificaciones() === 'no_leidas'" [disabled]="cargandoNotificaciones()" (click)="filtrarNotificaciones('no_leidas')">No leídas</button>

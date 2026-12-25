@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { TiendaPage } from './tienda.page';
@@ -8,6 +9,7 @@ import { DireccionesService } from '../cuenta/direcciones.service';
 import { CarritoService } from './carrito.service';
 import { NotificacionesService, NotificacionError } from './notificaciones.service';
 import { CatalogoPublicoService, CatalogoError, type ProductoPublico } from './catalogo-publico.service';
+import { PushBeamsService, type EstadoPush } from './push-beams.service';
 
 // DOBLES DECLARADOS de E17/E1 y sesión. Las pruebas NO comprueban una integración Backend real.
 const cotizacion = {
@@ -26,6 +28,8 @@ describe('TiendaPage · retiro y efectivo', () => {
   const direccionesApi = { listar: vi.fn() };
   const notificacionesApi = { listar: vi.fn(), marcarLeida: vi.fn(), marcarTodas: vi.fn() };
   const catalogoApi = { listarCategorias: vi.fn(), listarProductos: vi.fn(), obtenerProducto: vi.fn() };
+  const estadoPushDoble = signal<EstadoPush>('no_configurado');
+  const pushApi = { estado: estadoPushDoble.asReadonly(), iniciar: vi.fn(), activar: vi.fn(), desactivar: vi.fn() };
   const notificacion = { id_notificacion: '6', titulo: 'Pedido nuevo', mensaje: 'Se registró el pedido PED-0006.', tipo: 'pedido_nuevo', leida: false, fecha: '2027-01-16T09:00:00.000Z' };
   const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: true };
   const producto = { id: 1, nombre: 'Producto reciente', marca: null, descripcion: null, categoria: 'Prueba', idCategoria: '9', presentacion: 'Unidad', precio: 0.1, disponible: true, stock: 2, imagenUrl: null };
@@ -55,7 +59,11 @@ describe('TiendaPage · retiro y efectivo', () => {
     catalogoApi.listarCategorias.mockReset().mockResolvedValue([]);
     catalogoApi.listarProductos.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
     catalogoApi.obtenerProducto.mockReset().mockResolvedValue(productoPublico);
-    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }] });
+    estadoPushDoble.set('no_configurado');
+    pushApi.iniciar.mockReset().mockResolvedValue(undefined);
+    pushApi.activar.mockReset().mockResolvedValue(undefined);
+    pushApi.desactivar.mockReset().mockResolvedValue(undefined);
+    TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }, { provide: PushBeamsService, useValue: pushApi }] });
   });
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
 
@@ -355,6 +363,67 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(pagina.notificaciones()).toEqual([]);
     expect(pagina.noLeidas()).toBe(0);
     expect(pagina.filtroNotificaciones()).toBe('todas');
+    expect(pushApi.desactivar).toHaveBeenCalled();
+  });
+
+  async function abrirBandeja() {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    pagina.verNotificaciones();
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    fixture.detectChanges();
+    const raiz = fixture.nativeElement as HTMLElement;
+    const boton = (texto: string) => Array.from(raiz.querySelectorAll('button')).find((b) => b.textContent?.trim() === texto);
+    return { fixture, pagina, raiz, boton };
+  }
+
+  it('sin configuración o con navegador no compatible no muestra el botón de avisos y no activa nada al abrir', async () => {
+    const { fixture, raiz, boton } = await abrirBandeja();
+    expect(pushApi.iniciar).toHaveBeenCalledOnce();
+    expect(pushApi.activar).not.toHaveBeenCalled();
+    expect(boton('Activar avisos en este dispositivo')).toBeUndefined();
+    estadoPushDoble.set('no_disponible');
+    fixture.detectChanges();
+    expect(boton('Activar avisos en este dispositivo')).toBeUndefined();
+    expect(raiz.querySelector('[aria-label="Avisos en este dispositivo"]')).toBeNull();
+  });
+
+  it('el permiso solo se solicita al pulsar el botón y los estados activado, bloqueado, pendiente y error se comunican', async () => {
+    estadoPushDoble.set('inactivo');
+    const { fixture, raiz, boton } = await abrirBandeja();
+    expect(pushApi.activar).not.toHaveBeenCalled();
+    boton('Activar avisos en este dispositivo')?.click();
+    expect(pushApi.activar).toHaveBeenCalledOnce();
+    estadoPushDoble.set('activando');
+    fixture.detectChanges();
+    expect(boton('Activando avisos…')?.disabled).toBe(true);
+    estadoPushDoble.set('pendiente_servidor');
+    fixture.detectChanges();
+    expect(raiz.textContent).toContain('Los avisos del dispositivo aún no están habilitados');
+    expect(boton('Activar avisos en este dispositivo')).toBeDefined();
+    estadoPushDoble.set('error');
+    fixture.detectChanges();
+    expect(raiz.textContent).toContain('No se pudieron activar los avisos del dispositivo');
+    estadoPushDoble.set('bloqueado');
+    fixture.detectChanges();
+    expect(raiz.textContent).toContain('El navegador bloqueó los avisos');
+    expect(boton('Activar avisos en este dispositivo')).toBeUndefined();
+    estadoPushDoble.set('activo');
+    fixture.detectChanges();
+    expect(raiz.textContent).toContain('Los avisos están activados en este dispositivo');
+    pushApi.desactivar.mockClear();
+    boton('Desactivar avisos')?.click();
+    expect(pushApi.desactivar).toHaveBeenCalledOnce();
+  });
+
+  it('la bandeja interna sigue funcionando aunque los avisos del dispositivo fallen', async () => {
+    estadoPushDoble.set('error');
+    notificacionesApi.listar.mockResolvedValue({ datos: [notificacion], paginacion: { pagina: 1, limite: 20, total: 1 }, no_leidas: 1 });
+    const { pagina, raiz } = await abrirBandeja();
+    expect(pagina.notificaciones()).toEqual([notificacion]);
+    expect(raiz.textContent).toContain('Pedido nuevo');
   });
 
   it('lista y pagina pedidos propios con filtros E2, fecha Ecuador y etiqueta preparado sin séptimo estado', async () => {

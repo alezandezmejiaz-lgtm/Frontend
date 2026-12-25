@@ -8,6 +8,7 @@ import { imagenBackendUrl } from './api-base';
 import { DireccionError, DireccionesService, type Direccion } from '../cuenta/direcciones.service';
 import { CarritoService } from './carrito.service';
 import { NotificacionesService, NotificacionError, type Notificacion } from './notificaciones.service';
+import { PushBeamsService } from './push-beams.service';
 import { CatalogoPublicoService, CatalogoError, type Categoria, type ProductoPublico } from './catalogo-publico.service';
 
 interface Producto {
@@ -39,6 +40,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   private readonly carritoLocal = inject(CarritoService);
   private readonly notificacionesApi = inject(NotificacionesService);
   private readonly catalogoPublico = inject(CatalogoPublicoService);
+  private readonly push = inject(PushBeamsService);
+  readonly estadoPush = this.push.estado;
   private readonly injector = inject(Injector);
   private readonly botonCancelarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonCancelarCierre');
   private readonly botonConfirmarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonConfirmarCierre');
@@ -162,6 +165,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     void this.cargar();
     void this.cargarCategorias();
     if (sujeto) void this.cargarContadorNoLeidas();
+    if (sujeto) void this.push.iniciar();
     if (sujeto) void this.revalidarCarrito();
     if (sujeto) {
       try {
@@ -617,7 +621,18 @@ export class TiendaPage implements OnInit, OnDestroy {
       : 'No se pudieron consultar las notificaciones. Inténtelo más tarde.');
   }
 
+  activarAvisos(): void {
+    if (this.procesando() || this.confirmarCierre() || this.estadoPush() === 'activando') return;
+    void this.push.activar();
+  }
+
+  desactivarAvisos(): void {
+    if (this.procesando() || this.confirmarCierre() || this.estadoPush() === 'activando') return;
+    void this.push.desactivar();
+  }
+
   private reiniciarNotificaciones(): void {
+    void this.push.desactivar();
     this.consultaNotificaciones++;
     this.notificaciones.set([]);
     this.paginaNotificaciones.set({ pagina: 1, limite: 20, total: 0 });
