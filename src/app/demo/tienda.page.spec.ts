@@ -26,7 +26,7 @@ const pedido = { id_pedido: '1', codigo: 'PED-PRUEBA', estado: 'pendiente', tota
 describe('TiendaPage · retiro y efectivo', () => {
   const sesion = { credencial: 'jwt-doble', sujeto: '1', cerrar: vi.fn().mockResolvedValue(undefined) };
   const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn(), cancelar: vi.fn(),
-    datosBancarios: vi.fn(), registrarBancaMovil: vi.fn() };
+    datosBancarios: vi.fn(), registrarBancaMovil: vi.fn(), contactoNegocio: vi.fn() };
   const direccionesApi = { listar: vi.fn() };
   const notificacionesApi = { listar: vi.fn(), marcarLeida: vi.fn(), marcarTodas: vi.fn() };
   const catalogoApi = { listarCategorias: vi.fn(), listarProductos: vi.fn(), obtenerProducto: vi.fn() };
@@ -67,6 +67,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     sesion.cerrar.mockClear();
     servicio.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
     servicio.detalle.mockReset().mockResolvedValue({ ...pedido, pago: { metodo: 'efectivo', estado: 'pendiente', monto: '12.50' } });
+    servicio.contactoNegocio.mockReset().mockResolvedValue({ direccion: null, telefono: null });
     servicio.cancelar.mockReset().mockResolvedValue({ pedido: { ...pedido, estado: 'cancelado' }, idempotente: false });
     servicio.datosBancarios.mockReset().mockResolvedValue({ banco: 'Banco Ficticio', titular: 'Beneficiario Ficticio', tipo_cuenta: null, numero_cuenta: '1234567890' });
     servicio.registrarBancaMovil.mockReset().mockResolvedValue({ pedido: { ...pedido, pago: { metodo: 'banca_movil', estado: 'en_verificacion', monto: '12.50' } }, idempotente: false });
@@ -1439,12 +1440,20 @@ describe('TiendaPage · retiro y efectivo', () => {
     nueva.ngOnDestroy();
   });
 
-  it('422 edad bloquea sin prometer mecanismo, y 409 horario no crea pedido', async () => {
-    const { pagina } = await abrir();
+  it('422 edad_no_verificada muestra el mensaje presencial específico, conserva carrito y compra y no ofrece omitir el control; 409 horario no crea pedido', async () => {
+    const { fixture, pagina } = await abrir();
     servicio.registrar.mockRejectedValueOnce(new PedidoError(422, 'edad_no_verificada'));
     await pagina.registrar();
-    expect(pagina.avisoCompra()).toContain('Bloqueo informativo');
+    fixture.detectChanges();
+    expect(pagina.avisoCompra()).toBe('Para comprar, su mayoría de edad debe ser verificada de forma presencial por personal autorizado de la licorería. Aún no consta esa verificación en su cuenta.');
     expect(pagina.vista()).toBe('error');
+    expect(pagina.carrito()).toHaveLength(1);
+    expect(pagina.cotizacion()).not.toBeNull();
+    expect(pagina.guardada).not.toBeNull();
+    expect(pagina.pedido()).toBeNull();
+    const texto = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(texto).toContain('Su carrito y su compra se conservan.');
+    expect(texto).not.toMatch(/omitir|saltar|simular|documento|fecha de nacimiento|Bloqueo informativo/i);
     servicio.cotizar.mockResolvedValueOnce({ cotizacion: { ...cotizacion, identidad_compra: 'heredada' } });
     await pagina.resolverCompra();
     pagina.continuar('retiro');
@@ -1454,6 +1463,44 @@ describe('TiendaPage · retiro y efectivo', () => {
     await pagina.registrar();
     expect(pagina.avisoCompra()).toContain('fuera de horario');
     expect(pagina.pedido()).toBeNull();
+  });
+
+  it('422 edad_no_verificada muestra solo los datos de contacto que entrega el servidor y no menciona los nulos', async () => {
+    servicio.contactoNegocio.mockResolvedValue({ direccion: 'Calle Ficticia 1', telefono: null });
+    const { fixture, pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(422, 'edad_no_verificada'));
+    await pagina.registrar();
+    await vi.waitFor(() => expect(pagina.contactoEdad()).not.toBeNull());
+    fixture.detectChanges();
+    const texto = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(servicio.contactoNegocio).toHaveBeenCalledOnce();
+    expect(texto).toContain('Dirección: Calle Ficticia 1');
+    expect(texto).not.toContain('Teléfono:');
+    expect(texto).not.toContain('Horario');
+  });
+
+  it('422 edad_no_verificada sin datos de contacto del servidor no los menciona ni inventa canales', async () => {
+    const { fixture, pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(422, 'edad_no_verificada'));
+    await pagina.registrar();
+    await vi.waitFor(() => expect(servicio.contactoNegocio).toHaveBeenCalledOnce());
+    fixture.detectChanges();
+    expect(pagina.contactoEdad()).toBeNull();
+    const texto = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(texto).not.toContain('Datos de contacto');
+    expect(texto).not.toContain('Dirección:');
+    expect(texto).not.toContain('Teléfono:');
+  });
+
+  it('otro error de compra no usa el mensaje de edad ni consulta el contacto', async () => {
+    const { fixture, pagina } = await abrir();
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(409, 'fuera_de_horario'));
+    await pagina.registrar();
+    fixture.detectChanges();
+    expect(pagina.avisoCompra()).toContain('fuera de horario');
+    expect(pagina.errorEdadNoVerificada()).toBe(false);
+    expect(servicio.contactoNegocio).not.toHaveBeenCalled();
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('verificada de forma presencial');
   });
 
   it('401 caducada lleva al acceso y 429 impide continuar hasta reintento manual', async () => {

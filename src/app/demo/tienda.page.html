@@ -540,6 +540,16 @@
           @case ('error') {
             <h1>No se pudo continuar</h1>
             <p class="error" role="alert">{{ avisoCompra() }}</p>
+            @if (errorEdadNoVerificada()) {
+              <p>Su carrito y su compra se conservan.</p>
+              @if (contactoEdad(); as contacto) {
+                <p>Datos de contacto publicados por la licorería:</p>
+                <ul>
+                  @if (contacto.direccion) { <li>Dirección: {{ contacto.direccion }}</li> }
+                  @if (contacto.telefono) { <li>Teléfono: {{ contacto.telefono }}</li> }
+                </ul>
+              }
+            }
             @if (accionError() === 'recotizar' && cotizacion()?.cambios_de_precio?.length) {
               <p>Los precios pueden haber cambiado. Comprueba el nuevo total antes de registrar.</p>
             }

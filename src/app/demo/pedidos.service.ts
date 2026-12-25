@@ -49,6 +49,7 @@ export interface ResultadoPedido { pedido: Pedido; idempotente: boolean; }
 export type EstadoPedido = 'pendiente' | 'confirmado' | 'en_preparacion' | 'preparado' | 'entregado' | 'cancelado';
 export interface FiltrosPedidos { estado?: EstadoPedido; desde?: string; hasta?: string; pagina?: number; }
 export interface DatosBancarios { banco: string; titular: string; tipo_cuenta: string | null; numero_cuenta: string; }
+export interface ContactoNegocio { direccion: string | null; telefono: string | null; }
 export interface PedidoExistente { id_pedido: string; codigo: string; estado: string; total: string; fecha_pedido: string; }
 export type ResultadoCotizacion = { cotizacion: Cotizacion } | { pedido_existente: PedidoExistente };
 
@@ -168,6 +169,19 @@ export class PedidosService {
     }
     return { banco: datos.banco, titular: datos.titular, numero_cuenta: datos.numero_cuenta,
       tipo_cuenta: typeof datos.tipo_cuenta === 'string' ? datos.tipo_cuenta : null };
+  }
+
+  async contactoNegocio(): Promise<ContactoNegocio> {
+    const vacio: ContactoNegocio = { direccion: null, telefono: null };
+    try {
+      const respuesta = await fetch(apiUrl('/negocio'), { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+      if (!respuesta.ok) return vacio;
+      const datos: unknown = await respuesta.json();
+      if (!objeto(datos)) return vacio;
+      const texto = (valor: unknown): string | null =>
+        typeof valor === 'string' && valor.trim() !== '' && [...valor].length <= 200 && !/[\p{Cc}]/u.test(valor) ? valor.trim() : null;
+      return { direccion: texto(datos['direccion']), telefono: texto(datos['telefono']) };
+    } catch { return vacio; }
   }
 
   async registrarBancaMovil(cotizacion: Cotizacion, observaciones: string, referencia: string, comprobante: File): Promise<ResultadoPedido> {

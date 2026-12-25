@@ -3,7 +3,7 @@ import { Router } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 import { SesionService } from '../acceso/sesion.service';
 import { EstadoCompra, type CompraGuardada } from './compra-estado';
-import { PedidosService, PedidoError, type Cotizacion, type DatosBancarios, type Pedido, type PedidoDetalle, type EstadoPedido, type ResultadoCotizacion } from './pedidos.service';
+import { PedidosService, PedidoError, type ContactoNegocio, type Cotizacion, type DatosBancarios, type Pedido, type PedidoDetalle, type EstadoPedido, type ResultadoCotizacion } from './pedidos.service';
 import { imagenBackendUrl } from './api-base';
 import { DireccionError, DireccionesService, type Direccion } from '../cuenta/direcciones.service';
 import { CarritoService } from './carrito.service';
@@ -12,6 +12,8 @@ import { PushBeamsService } from './push-beams.service';
 import { CatalogoPublicoService, CatalogoError, type Categoria, type ProductoPublico } from './catalogo-publico.service';
 import { SoporteService, SoporteError, type SolicitudSoporte, type DetalleSolicitud, type EstadoSoporte } from './soporte.service';
 import { AsistentesService, AsistenteError, ASISTENTES_IDS, LIMITE_MENSAJE_ASISTENTE, MAXIMO_BYTES_AUDIO, MAXIMO_DURACION_VOZ_MS, grabacionVozDisponible, mensajeAsistenteValido, tipoGrabacionSoportado, type AsistenteId } from './asistentes.service';
+
+export const MENSAJE_EDAD_NO_VERIFICADA = 'Para comprar, su mayoría de edad debe ser verificada de forma presencial por personal autorizado de la licorería. Aún no consta esa verificación en su cuenta.';
 
 interface Producto {
   id: number;
@@ -75,6 +77,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly procesando = signal(false);
   readonly segundos = signal(0);
   readonly avisoCompra = signal('');
+  readonly contactoEdad = signal<ContactoNegocio | null>(null);
+  readonly errorEdadNoVerificada = computed(() => this.vista() === 'error' && this.avisoCompra() === MENSAJE_EDAD_NO_VERIFICADA);
   readonly accionError = signal<'carrito' | 'recotizar' | 'consultar' | 'acceso' | 'revision'>('carrito');
   readonly observaciones = signal('');
   readonly modalidad = signal<'retiro' | 'domicilio'>('retiro');
@@ -192,6 +196,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private consultaSoporte = 0;
   private consultaDetalleSoporte = 0;
   private consultaAsistente = 0;
+  private consultaContactoEdad = 0;
   private consultaVoz = 0;
   private grabador: MediaRecorder | null = null;
   private flujoVoz: MediaStream | null = null;
@@ -1567,6 +1572,13 @@ export class TiendaPage implements OnInit, OnDestroy {
     }
     // E17, E1, E2 y E3 comparten esta salida: reducir ANTES de ofrecer acceso o navegar.
     if (error.estado === 401 && !this.reducirEstadoDeSesion()) return;
+    const consulta = ++this.consultaContactoEdad;
+    this.contactoEdad.set(null);
+    if (error.codigo === 'edad_no_verificada') {
+      void this.pedidos.contactoNegocio().then((contacto) => {
+        if (consulta === this.consultaContactoEdad && (contacto.direccion || contacto.telefono)) this.contactoEdad.set(contacto);
+      }, () => undefined);
+    }
     const codigos: Record<string, string> = {
       entrada_invalida: 'La solicitud no es válida. Revisa los productos y vuelve a cotizar.',
       sesion_no_valida: 'La sesión venció. Inicia sesión para continuar.',
@@ -1582,7 +1594,7 @@ export class TiendaPage implements OnInit, OnDestroy {
       precio_cambiado: 'El total no coincide con la cotización. Actualiza precios y cotiza de nuevo.',
       conflicto_idempotencia: 'Esta cotización ya se usó con otros datos. Consulta la compra antes de continuar.',
       telefono_no_valido: 'El teléfono del perfil falta o no es válido. Actualízalo desde Perfil cuando esté disponible.',
-      edad_no_verificada: 'Bloqueo informativo: la edad no está verificada. La propuesta no fue aprobada; no se registró el pedido.',
+      edad_no_verificada: MENSAJE_EDAD_NO_VERIFICADA,
       cotizacion_invalida: 'No se pudo validar la cotización. Vuelve a cotizar.',
       total_no_valido: 'El total no es válido. Vuelve a cotizar.',
       demasiados_intentos: 'Demasiados intentos. Espera antes de volver a consultar.',

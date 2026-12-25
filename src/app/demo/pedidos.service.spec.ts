@@ -97,6 +97,38 @@ describe('PedidosService · contrato Rev. 4', () => {
     expect(new PedidoError(503, 'no_disponible', undefined, 3).retryAfter).toBe(3);
   });
 
+  it('422 edad_no_verificada del registro conserva estado y código y no invalida la sesión', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ error: 'edad_no_verificada' }, 422));
+    await expect(TestBed.inject(PedidosService).registrar(c, '')).rejects.toMatchObject({ estado: 422, codigo: 'edad_no_verificada' });
+    expect(sesion.invalidar).not.toHaveBeenCalled();
+  });
+
+  it('contactoNegocio lee GET /api/negocio sin credencial y solo devuelve dirección y teléfono textuales', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({
+      nombre_comercial: 'Licorería', direccion: ' Calle Ficticia 1 ', telefono: '0999999999', horarios: { zona: 'America/Guayaquil', dias: [] },
+    }));
+    const contacto = await TestBed.inject(PedidosService).contactoNegocio();
+    expect(contacto).toEqual({ direccion: 'Calle Ficticia 1', telefono: '0999999999' });
+    const [url, opciones] = fetchDoble.mock.calls[0];
+    expect(url).toBe('/api/negocio');
+    expect(opciones?.headers).toBeUndefined();
+    expect(sesion.capturarCredencial).not.toHaveBeenCalled();
+  });
+
+  it('contactoNegocio devuelve nulos con campos nulos, vacíos o no textuales, errores HTTP, cuerpo inválido y desconexión', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular({ direccion: null, telefono: null }))
+      .mockResolvedValueOnce(simular({ direccion: '   ', telefono: 7 }))
+      .mockResolvedValueOnce(simular({ direccion: 'a\nb', telefono: 'x'.repeat(201) }))
+      .mockResolvedValueOnce(simular({ error: 'no_disponible' }, 503))
+      .mockResolvedValueOnce(simular(['x']))
+      .mockResolvedValueOnce(new Response('no es json', { status: 200 }))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    const api = TestBed.inject(PedidosService);
+    for (let i = 0; i < 7; i++) expect(await api.contactoNegocio()).toEqual({ direccion: null, telefono: null });
+    expect(fetchDoble).toHaveBeenCalledTimes(7);
+  });
+
   it('E17 identifica pedido ya existente sin inventar un nuevo pedido', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ pedido_existente: pedido }));
     expect(await TestBed.inject(PedidosService).cotizar([{ id_producto: '12', cantidad: 2 }], c.token)).toEqual({ pedido_existente: pedido });
