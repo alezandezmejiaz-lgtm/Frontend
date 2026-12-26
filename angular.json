@@ -36,6 +36,11 @@
                 "glob": "service-worker.js",
                 "input": "node_modules/@pusher/push-notifications-web/dist",
                 "output": "/"
+              },
+              {
+                "glob": "_redirects",
+                "input": "src/deploy",
+                "output": "/"
               }
             ],
             "styles": ["src/global.scss", "src/theme/variables.scss", "node_modules/leaflet/dist/leaflet.css"],
