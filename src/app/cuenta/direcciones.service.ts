@@ -17,6 +17,46 @@ export class DireccionError extends Error {
   constructor(readonly estado: number, readonly codigo: string) { super(codigo); }
 }
 
+export const LIMITE_DIRECCIONES = 5;
+
+export const coordenadaValida = (valor: string, maximo: number): boolean =>
+  /^-?\d{1,3}(\.\d{1,8})?$/.test(valor) && Math.abs(Number(valor)) <= maximo;
+
+export const fueraDeRangoEcuador = (latitud: string, longitud: string): boolean => {
+  if (!coordenadaValida(latitud, 90) || !coordenadaValida(longitud, 180)) return false;
+  const lat = Number(latitud);
+  const lon = Number(longitud);
+  return lat < -5.1 || lat > 1.5 || lon < -92.1 || lon > -75.1;
+};
+
+export function mensajeErrorDireccion(error: unknown): string {
+  if (!(error instanceof DireccionError)) return 'No se pudo gestionar la dirección. Vuelva a intentarlo.';
+  const mensajes: Record<string, string> = {
+    sesion_reemplazada: 'La sesión cambió. Vuelva a consultar sus direcciones.',
+    sesion_no_valida: 'La sesión venció. Inicie sesión de nuevo.',
+    entrada_invalida: 'Revise la dirección y las coordenadas ingresadas.',
+    no_encontrado: 'La dirección ya no está disponible. Actualice la lista.',
+    limite_direcciones: `Alcanzó el límite de ${LIMITE_DIRECCIONES} direcciones. Elimine una para agregar otra.`,
+    direccion_en_uso: 'No se puede eliminar una dirección utilizada por un pedido.',
+    conflicto: 'La dirección cambió. Vuelva a consultar la lista.',
+    conflicto_concurrencia: 'El servicio está ocupado. Inténtelo más tarde.',
+    sin_conexion: 'Sin conexión. No se guardó ninguna operación para enviarla después.',
+    fuera_de_cobertura: 'La ubicación está fuera de la cobertura de domicilio de Junín. Elija retiro u otra ubicación.',
+    direccion_sin_ubicacion: 'La dirección no tiene ubicación. Indique un punto en el mapa o sus coordenadas.',
+    cobertura_no_configurada: 'La cobertura de domicilio aún no está configurada. Puede elegir retiro.',
+    sin_permiso: 'Su sesión no tiene permiso para gestionar direcciones.',
+    demasiados_intentos: 'Demasiadas solicitudes. Espere un momento antes de volver a intentarlo.',
+    demasiadas_solicitudes: 'Demasiadas solicitudes. Espere un momento antes de volver a intentarlo.',
+  };
+  if (mensajes[error.codigo]) return mensajes[error.codigo];
+  const porEstado: Record<number, string> = {
+    400: mensajes['entrada_invalida'], 401: mensajes['sesion_no_valida'], 403: mensajes['sin_permiso'],
+    404: mensajes['no_encontrado'], 409: mensajes['conflicto'], 422: mensajes['fuera_de_cobertura'],
+    429: mensajes['demasiadas_solicitudes'],
+  };
+  return porEstado[error.estado] ?? 'El servicio de direcciones no está disponible. Inténtelo más tarde.';
+}
+
 const objeto = (dato: unknown): dato is Record<string, unknown> => !!dato && typeof dato === 'object' && !Array.isArray(dato);
 const idValido = (id: unknown): id is string | number =>
   (typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id)) || (typeof id === 'number' && Number.isSafeInteger(id) && id > 0);

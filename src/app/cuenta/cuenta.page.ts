@@ -3,7 +3,10 @@ import { FormControl, FormGroup, ReactiveFormsModule, Validators, type AbstractC
 import { Router, RouterLink } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 import { AccesoError, SesionService, type PerfilCuenta } from '../acceso/sesion.service';
-import { DireccionError, DireccionesService, type Direccion, type DatosDireccion } from './direcciones.service';
+import {
+  DireccionError, DireccionesService, LIMITE_DIRECCIONES, coordenadaValida, fueraDeRangoEcuador, mensajeErrorDireccion,
+  type Direccion, type DatosDireccion,
+} from './direcciones.service';
 import { MapaPuntoComponent, type PuntoMapa } from '../mapa/mapa-punto.component';
 
 type CampoPerfil = 'nombre_completo' | 'telefono';
@@ -13,9 +16,6 @@ function textoPermitido(control: AbstractControl): ValidationErrors | null {
   const texto = String(control.value ?? '');
   return texto && (!texto.trim() || /[\p{Cc}]/u.test(texto)) ? { texto: true } : null;
 }
-
-const coordenadaValida = (valor: string, maximo: number): boolean =>
-  /^-?\d{1,3}(\.\d{1,8})?$/.test(valor) && Math.abs(Number(valor)) <= maximo;
 
 @Component({
   selector: 'app-cuenta',
@@ -119,7 +119,7 @@ export class CuentaPage implements OnInit, OnDestroy {
   editarDireccion(direccion: Direccion): void {
     if (this.guardandoDireccion() || this.localizando()) return;
     this.cancelarCobertura();
-    this.mapaVisible.set(false);
+    this.mapaVisible.set(direccion.latitud !== null && direccion.longitud !== null);
     this.mapaFallido.set(false);
     this.idEnEdicion.set(direccion.id_direccion);
     this.formularioDireccion.setValue({
@@ -253,6 +253,10 @@ export class CuentaPage implements OnInit, OnDestroy {
 
   async guardarDireccion(): Promise<void> {
     if (this.guardandoDireccion() || this.cargandoDirecciones() || this.localizando()) return;
+    if (this.limiteAlcanzado()) {
+      this.avisoDirecciones.set(mensajeErrorDireccion(new DireccionError(409, 'limite_direcciones')));
+      return;
+    }
     this.cancelarCobertura();
     this.direccionEnviada.set(true);
     this.formularioDireccion.markAllAsTouched();
@@ -327,19 +331,20 @@ export class CuentaPage implements OnInit, OnDestroy {
   }
 
   private mensajeDireccion(error: unknown): string {
-    if (!(error instanceof DireccionError)) return 'No se pudo gestionar la dirección. Vuelva a intentarlo.';
-    const mensajes: Record<string, string> = {
-      sesion_reemplazada: 'La sesión cambió. Vuelva a consultar sus direcciones.',
-      sesion_no_valida: 'La sesión venció. Inicie sesión de nuevo.',
-      entrada_invalida: 'Revise la dirección y las coordenadas ingresadas.',
-      no_encontrado: 'La dirección ya no está disponible. Actualice la lista.',
-      limite_direcciones: 'Alcanzó el límite de 10 direcciones.',
-      direccion_en_uso: 'No se puede eliminar una dirección utilizada por un pedido.',
-      conflicto: 'La dirección cambió. Vuelva a consultar la lista.',
-      conflicto_concurrencia: 'El servicio está ocupado. Inténtelo más tarde.',
-      sin_conexion: 'Sin conexión. No se guardó ninguna operación para enviarla después.',
-    };
-    return mensajes[error.codigo] ?? 'El servicio de direcciones no está disponible. Inténtelo más tarde.';
+    return mensajeErrorDireccion(error);
+  }
+
+  readonly limiteDirecciones = LIMITE_DIRECCIONES;
+
+  limiteAlcanzado(): boolean {
+    return this.idEnEdicion() === null && this.direcciones().length >= LIMITE_DIRECCIONES;
+  }
+
+  avisoRangoEcuador(): string {
+    const { latitud, longitud } = this.formularioDireccion.controls;
+    return fueraDeRangoEcuador(latitud.value, longitud.value)
+      ? 'Estas coordenadas parecen estar fuera de Ecuador. Compruébelas; esta ayuda no bloquea el guardado y el Backend decide la cobertura.'
+      : '';
   }
 
   errorPerfil(campo: CampoPerfil): string | null {

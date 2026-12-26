@@ -5,7 +5,8 @@ import { SesionService } from '../acceso/sesion.service';
 import { EstadoCompra, type CompraGuardada } from './compra-estado';
 import { PedidosService, PedidoError, type ContactoNegocio, type Cotizacion, type DatosBancarios, type Pedido, type PedidoDetalle, type EstadoPedido, type ResultadoCotizacion } from './pedidos.service';
 import { imagenBackendUrl } from './api-base';
-import { DireccionError, DireccionesService, type Direccion } from '../cuenta/direcciones.service';
+import { DireccionError, DireccionesService, LIMITE_DIRECCIONES, type Direccion } from '../cuenta/direcciones.service';
+import { DireccionRapidaComponent } from '../cuenta/direccion-rapida.component';
 import { CarritoService } from './carrito.service';
 import { NotificacionesService, NotificacionError, type Notificacion } from './notificaciones.service';
 import { PushBeamsService } from './push-beams.service';
@@ -34,7 +35,7 @@ interface Producto {
   selector: 'app-tienda',
   templateUrl: 'tienda.page.html',
   styleUrls: ['tienda.page.scss'],
-  imports: [IonContent],
+  imports: [IonContent, DireccionRapidaComponent],
 })
 export class TiendaPage implements OnInit, OnDestroy {
   private readonly sesion = inject(SesionService);
@@ -88,6 +89,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly direccionElegida = signal('');
   readonly cargandoDirecciones = signal(false);
   readonly avisoDirecciones = signal('');
+  readonly creandoDireccion = signal(false);
+  readonly limiteDirecciones = LIMITE_DIRECCIONES;
   readonly direccionSeleccionada = computed(() => this.direcciones().find((d) => String(d.id_direccion) === this.direccionElegida()) ?? null);
   readonly confirmarCierre = signal(false);
   readonly pedidoReciente = signal<Pedido | null>(null);
@@ -1248,7 +1251,30 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.modalidad.set(modalidad);
     this.direccionElegida.set('');
     this.avisoDirecciones.set('');
+    this.creandoDireccion.set(false);
     if (modalidad === 'domicilio') await this.cargarDirecciones();
+  }
+
+  abrirDireccionRapida(): void {
+    if (this.procesando() || this.cargandoDirecciones() || this.guardada && this.guardada.fase !== 'sin_enviar') return;
+    this.creandoDireccion.set(true);
+  }
+
+  async direccionCreada(nueva: Direccion): Promise<void> {
+    this.creandoDireccion.set(false);
+    await this.cargarDirecciones();
+    let lista = this.direcciones();
+    if (!lista.some((d) => String(d.id_direccion) === String(nueva.id_direccion))) {
+      lista = [...lista, nueva];
+      this.direcciones.set(lista);
+    }
+    if (nueva.latitud !== null && nueva.longitud !== null) this.direccionElegida.set(String(nueva.id_direccion));
+    this.avisoDirecciones.set('Dirección guardada y seleccionada para la entrega.');
+  }
+
+  direccionRapidaSesionVencida(): void {
+    this.creandoDireccion.set(false);
+    this.problema(new PedidoError(401, 'sesion_no_valida'), 'carrito');
   }
 
   elegirRetiro(): void {
@@ -1517,7 +1543,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     if (!revisarAnterior && this.modalidad() === 'domicilio') {
       const direccion = this.direccionSeleccionada();
       if (!direccion || direccion.latitud === null || direccion.longitud === null) {
-        this.avisoDirecciones.set('Seleccione una dirección guardada con ubicación o edítela en Mi cuenta.');
+        this.avisoDirecciones.set('Seleccione una dirección guardada con ubicación o agregue una aquí.');
         return;
       }
       entrega = { modalidad_entrega: 'domicilio', id_direccion: String(direccion.id_direccion) };

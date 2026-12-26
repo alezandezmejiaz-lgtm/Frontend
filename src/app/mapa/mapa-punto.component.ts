@@ -32,6 +32,7 @@ export class MapaPuntoComponent implements AfterViewInit, OnDestroy {
   private destruido = false;
   private solicitudUbicacion = 0;
   private temporizador?: ReturnType<typeof setTimeout>;
+  private observador?: ResizeObserver;
 
   constructor() {
     effect(() => {
@@ -49,9 +50,17 @@ export class MapaPuntoComponent implements AfterViewInit, OnDestroy {
     this.destruido = true;
     this.solicitudUbicacion++;
     if (this.temporizador) clearTimeout(this.temporizador);
+    this.observador?.disconnect();
+    this.observador = undefined;
     this.mapa?.remove();
     this.mapa = undefined;
     this.marcador = undefined;
+  }
+
+  usarCentroDelMapa(): void {
+    if (this.destruido || this.falloMapa() || !this.mapa) return;
+    const centro = this.mapa.getCenter();
+    this.seleccionar(centro.lat, centro.lng);
   }
 
   private async iniciar(): Promise<void> {
@@ -69,6 +78,10 @@ export class MapaPuntoComponent implements AfterViewInit, OnDestroy {
         .addTo(mapa);
       this.sincronizar(this.latitud(), this.longitud());
       this.cargando.set(false);
+      if (typeof ResizeObserver !== 'undefined') {
+        this.observador = new ResizeObserver(() => { if (!this.destruido && this.mapa) this.mapa.invalidateSize(); });
+        this.observador.observe(this.superficie.nativeElement);
+      }
       this.temporizador = setTimeout(() => {
         if (!this.destruido && this.mapa) this.mapa.invalidateSize();
       }, 0);
@@ -79,6 +92,8 @@ export class MapaPuntoComponent implements AfterViewInit, OnDestroy {
 
   private fallar(mensaje: string): void {
     if (this.destruido || this.falloMapa()) return;
+    this.observador?.disconnect();
+    this.observador = undefined;
     this.mapa?.remove();
     this.mapa = undefined;
     this.marcador = undefined;
@@ -101,7 +116,7 @@ export class MapaPuntoComponent implements AfterViewInit, OnDestroy {
     if (this.marcador) this.marcador.setLatLng(posicion);
     else {
       const icono = this.leaflet.divIcon({ className: 'mapa-punto__marcador', html: '<span aria-hidden="true"></span>', iconSize: [28, 28], iconAnchor: [14, 28] });
-      this.marcador = this.leaflet.marker(posicion, { draggable: true, icon: icono }).addTo(this.mapa);
+      this.marcador = this.leaflet.marker(posicion, { draggable: true, icon: icono, keyboard: true, title: 'Punto de entrega', alt: 'Punto de entrega' }).addTo(this.mapa);
       this.marcador.on('dragend', () => {
         const punto = this.marcador?.getLatLng();
         if (punto) this.seleccionar(punto.lat, punto.lng);

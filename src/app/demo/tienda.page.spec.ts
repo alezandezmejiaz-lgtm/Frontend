@@ -11,6 +11,8 @@ import { NotificacionesService, NotificacionError } from './notificaciones.servi
 import { CatalogoPublicoService, CatalogoError, type ProductoPublico } from './catalogo-publico.service';
 import { PushBeamsService, type EstadoPush } from './push-beams.service';
 import { SoporteService, SoporteError } from './soporte.service';
+import { By } from '@angular/platform-browser';
+import { DireccionRapidaComponent } from '../cuenta/direccion-rapida.component';
 import { COMPROBANTE_CAPACIDADES, COMPROBANTE_WORKER } from './comprobante-compresion.service';
 import type { CapacidadesImagen } from './comprobante-compresion';
 import { AsistentesService, AsistenteError, type AsistenteId, type HistorialesAsistentes } from './asistentes.service';
@@ -29,7 +31,7 @@ describe('TiendaPage · retiro y efectivo', () => {
   const sesion = { credencial: 'jwt-doble', sujeto: '1', cerrar: vi.fn().mockResolvedValue(undefined) };
   const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn(), cancelar: vi.fn(),
     datosBancarios: vi.fn(), registrarBancaMovil: vi.fn(), contactoNegocio: vi.fn() };
-  const direccionesApi = { listar: vi.fn() };
+  const direccionesApi = { listar: vi.fn(), guardar: vi.fn(), cobertura: vi.fn() };
   const notificacionesApi = { listar: vi.fn(), marcarLeida: vi.fn(), marcarTodas: vi.fn() };
   const catalogoApi = { listarCategorias: vi.fn(), listarProductos: vi.fn(), obtenerProducto: vi.fn() };
   const estadoPushDoble = signal<EstadoPush>('no_configurado');
@@ -76,6 +78,8 @@ describe('TiendaPage · retiro y efectivo', () => {
     servicio.datosBancarios.mockReset().mockResolvedValue({ banco: 'Banco Ficticio', titular: 'Beneficiario Ficticio', tipo_cuenta: null, numero_cuenta: '1234567890' });
     servicio.registrarBancaMovil.mockReset().mockResolvedValue({ pedido: { ...pedido, pago: { metodo: 'banca_movil', estado: 'en_verificacion', monto: '12.50' } }, idempotente: false });
     direccionesApi.listar.mockReset().mockResolvedValue([direccion]);
+    direccionesApi.guardar.mockReset();
+    direccionesApi.cobertura.mockReset().mockResolvedValue(true);
     notificacionesApi.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 }, no_leidas: 0 });
     notificacionesApi.marcarLeida.mockReset().mockResolvedValue({ notificacion: { ...notificacion, leida: true }, idempotente: false });
     notificacionesApi.marcarTodas.mockReset().mockResolvedValue({ actualizadas: 1 });
@@ -1505,6 +1509,90 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(fixture.nativeElement.textContent).toContain('USD 15.65');
     await pagina.registrar();
     expect(servicio.registrar).toHaveBeenCalledWith({ ...cotizada, identidad_compra: 'heredada' }, '');
+  });
+
+  const direccionNueva = { id_direccion: '9', direccion: 'Calle Nueva', referencia: null, latitud: '-0.93440000', longitud: '-80.21280000', principal: false };
+
+  it('domicilio: crea una dirección con ubicación dentro del carrito, la selecciona y conserva el carrito sin salir a Mi cuenta', async () => {
+    const { fixture, pagina } = await abrir();
+    const navegar = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    pagina.vista.set('carrito');
+    await pagina.seleccionarModalidad('domicilio');
+    fixture.detectChanges();
+    const raiz = fixture.nativeElement as HTMLElement;
+    expect(raiz.querySelector('app-direccion-rapida')).toBeNull();
+    (Array.from(raiz.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Agregar una dirección aquí') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(pagina.creandoDireccion()).toBe(true);
+    const hijo = fixture.debugElement.query(By.directive(DireccionRapidaComponent)).componentInstance as DireccionRapidaComponent;
+    expect(raiz.querySelector('#direccion-rapida-texto')).not.toBeNull();
+    direccionesApi.guardar.mockResolvedValue(direccionNueva);
+    direccionesApi.listar.mockResolvedValue([direccion, direccionNueva]);
+    hijo.direccion.set('Calle Nueva');
+    hijo.cambiarCoordenada('latitud', '-0.93440000');
+    hijo.cambiarCoordenada('longitud', '-80.21280000');
+    await hijo.guardar();
+    await vi.waitFor(() => expect(pagina.direccionElegida()).toBe('9'));
+    fixture.detectChanges();
+    expect(direccionesApi.guardar).toHaveBeenCalledWith(expect.objectContaining({ direccion: 'Calle Nueva', latitud: '-0.93440000', longitud: '-80.21280000', principal: false }));
+    expect(pagina.creandoDireccion()).toBe(false);
+    expect(pagina.direcciones().map((d) => d.id_direccion)).toEqual(['4', '9']);
+    expect(pagina.avisoDirecciones()).toBe('Dirección guardada y seleccionada para la entrega.');
+    expect(raiz.querySelector('app-direccion-rapida')).toBeNull();
+    expect(pagina.vista()).toBe('carrito');
+    expect(pagina.carrito()).toHaveLength(1);
+    expect(navegar).not.toHaveBeenCalled();
+    const cotizada = { ...cotizacion, modalidad_entrega: 'domicilio' as const, id_direccion: '9', costo_entrega: '3.15', total_cotizado: '15.65' };
+    servicio.cotizar.mockResolvedValueOnce({ cotizacion: cotizada });
+    await pagina.cotizar();
+    expect(servicio.cotizar).toHaveBeenLastCalledWith([{ id_producto: '1', cantidad: 1 }], cotizacion.token, { modalidad_entrega: 'domicilio', id_direccion: '9' });
+  });
+
+  it('domicilio: si no se puede recargar la lista tras crear la dirección, la añade localmente y no la selecciona sin ubicación', async () => {
+    const { pagina } = await abrir();
+    pagina.vista.set('carrito');
+    await pagina.seleccionarModalidad('domicilio');
+    direccionesApi.listar.mockRejectedValue(new Error('red'));
+    await pagina.direccionCreada(direccionNueva);
+    expect(pagina.direcciones().map((d) => d.id_direccion)).toEqual(['9']);
+    expect(pagina.direccionElegida()).toBe('9');
+    await pagina.direccionCreada({ ...direccionNueva, id_direccion: '10', latitud: null, longitud: null });
+    expect(pagina.direccionElegida()).toBe('');
+    expect(pagina.direcciones().map((d) => d.id_direccion)).toEqual(['10']);
+  });
+
+  it('domicilio: con cinco direcciones no ofrece crear otra desde el carrito y cancelar no guarda nada', async () => {
+    const cinco = Array.from({ length: 5 }, (_, i) => ({ ...direccion, id_direccion: String(i + 1), principal: i === 0 }));
+    direccionesApi.listar.mockResolvedValue(cinco);
+    const { fixture, pagina } = await abrir();
+    pagina.vista.set('carrito');
+    await pagina.seleccionarModalidad('domicilio');
+    fixture.detectChanges();
+    const raiz = fixture.nativeElement as HTMLElement;
+    const boton = Array.from(raiz.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Agregar una dirección aquí') as HTMLButtonElement;
+    expect(boton.disabled).toBe(true);
+    expect(raiz.textContent).toContain('Tiene 5 de 5 direcciones');
+    pagina.abrirDireccionRapida();
+    expect(pagina.creandoDireccion()).toBe(true);
+    fixture.detectChanges();
+    expect(raiz.textContent).toContain('Alcanzó el límite de 5 direcciones');
+    pagina.creandoDireccion.set(false);
+    expect(direccionesApi.guardar).not.toHaveBeenCalled();
+  });
+
+  it('domicilio: la sesión vencida al crear la dirección lleva al acceso y cambiar de modalidad cierra el formulario', async () => {
+    const { pagina } = await abrir();
+    pagina.vista.set('carrito');
+    await pagina.seleccionarModalidad('domicilio');
+    pagina.abrirDireccionRapida();
+    await pagina.seleccionarModalidad('retiro');
+    expect(pagina.creandoDireccion()).toBe(false);
+    await pagina.seleccionarModalidad('domicilio');
+    pagina.abrirDireccionRapida();
+    pagina.direccionRapidaSesionVencida();
+    expect(pagina.creandoDireccion()).toBe(false);
+    expect(pagina.accionError()).toBe('acceso');
+    expect(pagina.vista()).toBe('error');
   });
 
   it('422 cobertura orienta al retiro sin simular pedido; 409 tras E1 incierto impide cotizar otra vez', async () => {

@@ -255,7 +255,13 @@
           </select>
           @if (cargandoDirecciones()) { <p role="status">Cargando direcciones…</p> }
           @if (avisoDirecciones()) { <p role="status">{{ avisoDirecciones() }}</p> }
-          <button type="button" class="enlace" (click)="editarDireccionEntrega()">Agregar o editar direcciones en Mi cuenta</button>
+          @if (!creandoDireccion()) {
+            <button type="button" [disabled]="cargandoDirecciones() || procesando() || direcciones().length >= limiteDirecciones" (click)="abrirDireccionRapida()">Agregar una dirección aquí</button>
+            @if (direcciones().length >= limiteDirecciones) { <p role="status">Tiene {{ limiteDirecciones }} de {{ limiteDirecciones }} direcciones. Elimine una desde Mi cuenta para agregar otra.</p> }
+          } @else {
+            <app-direccion-rapida [total]="direcciones().length" (guardada)="direccionCreada($event)" (cancelada)="creandoDireccion.set(false)" (sesionVencida)="direccionRapidaSesionVencida()" />
+          }
+          <button type="button" class="enlace" (click)="editarDireccionEntrega()">Editar o eliminar direcciones en Mi cuenta</button>
           <button type="button" class="enlace" [disabled]="cargandoDirecciones()" (click)="cargarDirecciones()">Actualizar direcciones</button>
         }
         <button type="button" [disabled]="procesando() || comprobandoReciente()" (click)="cotizar()">

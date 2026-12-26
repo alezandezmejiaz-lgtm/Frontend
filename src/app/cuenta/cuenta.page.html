@@ -40,6 +40,7 @@
         @if (cargandoDirecciones()) { <p role="status">Cargando direcciones…</p> }
         @if (avisoDirecciones()) { <p role="status">{{ avisoDirecciones() }}</p> }
         @if (!cargandoDirecciones() && !direcciones().length) { <p>No tiene direcciones guardadas.</p> }
+        <p class="ayuda">Direcciones guardadas: {{ direcciones().length }} de {{ limiteDirecciones }} permitidas.</p>
         <ul class="lista-direcciones">
           @for (item of direcciones(); track item.id_direccion) {
             <li>
@@ -92,9 +93,11 @@
             <input id="direccion-longitud" type="text" inputmode="decimal" formControlName="longitud" (input)="coordenadasManuales()" [attr.aria-invalid]="!!errorDireccion('longitud')" [attr.aria-describedby]="errorDireccion('longitud') ? 'error-direccion-longitud' : null" />
             @if (errorDireccion('longitud'); as error) { <p id="error-direccion-longitud" role="alert" class="error">{{ error }}</p> }
           </div>
+          @if (avisoRangoEcuador(); as aviso) { <p role="status" class="ayuda">{{ aviso }}</p> }
           <label class="principal"><input type="checkbox" formControlName="principal" /> Usar como dirección principal</label>
+          @if (limiteAlcanzado()) { <p role="alert">Alcanzó el límite de {{ limiteDirecciones }} direcciones. Elimine una para agregar otra.</p> }
           <div class="acciones-direccion">
-            <button type="submit" [disabled]="guardandoDireccion() || cargandoDirecciones() || localizando()">{{ guardandoDireccion() ? 'Guardando…' : 'Guardar dirección' }}</button>
+            <button type="submit" [disabled]="guardandoDireccion() || cargandoDirecciones() || localizando() || limiteAlcanzado()">{{ guardandoDireccion() ? 'Guardando…' : 'Guardar dirección' }}</button>
             @if (idEnEdicion() !== null) { <button type="button" class="enlace" [disabled]="guardandoDireccion() || localizando()" (click)="nuevaDireccion()">Cancelar edición</button> }
           </div>
         </form>

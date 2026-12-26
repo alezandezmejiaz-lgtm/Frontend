@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { SesionService } from '../acceso/sesion.service';
-import { DireccionesService } from './direcciones.service';
+import { DireccionError, DireccionesService, LIMITE_DIRECCIONES, coordenadaValida, fueraDeRangoEcuador, mensajeErrorDireccion } from './direcciones.service';
 
 describe('DireccionesService', () => {
   const credencial = { token: 'token-prueba', generacion: 1 };
@@ -31,6 +31,54 @@ describe('DireccionesService', () => {
     expect(fetchDoble.mock.calls.map(([, opciones]) => opciones?.method)).toEqual([undefined, 'POST', 'PATCH', 'PATCH', 'DELETE']);
     expect(fetchDoble.mock.calls[0][1]?.headers).toEqual({ Authorization: 'Bearer token-prueba' });
     expect(JSON.parse(fetchDoble.mock.calls[3][1]?.body as string)).toEqual({ principal: true });
+  });
+
+  it('el límite de direcciones es el del Backend: cinco', () => {
+    expect(LIMITE_DIRECCIONES).toBe(5);
+  });
+
+  it('valida el formato y los límites de las coordenadas', () => {
+    expect(coordenadaValida('-0.93333333', 90)).toBe(true);
+    expect(coordenadaValida('-80.2', 180)).toBe(true);
+    for (const valor of ['', 'abc', '91', '-90.5', '1.123456789', '1e3', ' 1']) expect(coordenadaValida(valor, 90)).toBe(false);
+    expect(coordenadaValida('181', 180)).toBe(false);
+  });
+
+  it('el rango de Ecuador es solo una ayuda: Junín y Galápagos están dentro; Madrid, Bogotá y valores inválidos no avisan o sí según corresponda', () => {
+    expect(fueraDeRangoEcuador('-0.93440000', '-80.21280000')).toBe(false);
+    expect(fueraDeRangoEcuador('-0.74', '-90.31')).toBe(false);
+    expect(fueraDeRangoEcuador('40.41680000', '-3.70380000')).toBe(true);
+    expect(fueraDeRangoEcuador('4.71100000', '-74.07210000')).toBe(true);
+    expect(fueraDeRangoEcuador('-0.9', '10')).toBe(true);
+    expect(fueraDeRangoEcuador('', '')).toBe(false);
+    expect(fueraDeRangoEcuador('abc', '-80')).toBe(false);
+    expect(fueraDeRangoEcuador('95', '-80')).toBe(false);
+  });
+
+  it.each([
+    [400, 'entrada_invalida', 'Revise la dirección y las coordenadas'],
+    [401, 'sesion_no_valida', 'La sesión venció'],
+    [403, 'sin_permiso', 'no tiene permiso'],
+    [404, 'no_encontrado', 'ya no está disponible'],
+    [409, 'limite_direcciones', 'límite de 5 direcciones'],
+    [409, 'direccion_en_uso', 'utilizada por un pedido'],
+    [409, 'conflicto', 'La dirección cambió'],
+    [409, 'otro_conflicto', 'La dirección cambió'],
+    [422, 'fuera_de_cobertura', 'fuera de la cobertura de domicilio de Junín'],
+    [422, 'direccion_sin_ubicacion', 'no tiene ubicación'],
+    [409, 'cobertura_no_configurada', 'aún no está configurada'],
+    [429, 'demasiados_intentos', 'Demasiadas solicitudes'],
+    [429, 'otro', 'Demasiadas solicitudes'],
+    [0, 'sin_conexion', 'Sin conexión'],
+    [0, 'sesion_reemplazada', 'La sesión cambió'],
+    [503, 'no_disponible', 'no está disponible'],
+    [422, 'otro_422', 'fuera de la cobertura'],
+  ])('traduce el error %i %s a un mensaje en español', (estado, codigo, texto) => {
+    expect(mensajeErrorDireccion(new DireccionError(estado, codigo))).toContain(texto);
+  });
+
+  it('un error que no es de direcciones usa el mensaje genérico', () => {
+    expect(mensajeErrorDireccion(new Error('x'))).toBe('No se pudo gestionar la dirección. Vuelva a intentarlo.');
   });
 
   it('valida cobertura E15 y solo informa el resultado del Backend', async () => {

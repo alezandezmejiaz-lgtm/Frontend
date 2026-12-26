@@ -5,7 +5,7 @@ import { CuentaPage } from './cuenta.page';
 import { AccesoPage } from '../acceso/acceso.page';
 import { SesionService } from '../acceso/sesion.service';
 import { routes } from '../app.routes';
-import { DireccionesService } from './direcciones.service';
+import { DireccionError, DireccionesService } from './direcciones.service';
 import { CARGAR_LEAFLET } from '../mapa/mapa-punto.component';
 
 describe('CuentaPage', () => {
@@ -240,6 +240,85 @@ describe('CuentaPage', () => {
     expect(fixture.componentInstance.avisoCobertura()).toContain('no permite verificar visualmente');
     expect(html.querySelector('#direccion-latitud')).not.toBeNull();
     expect(html.textContent).toContain('Usar mi ubicación actual');
+  });
+
+  const cincoDirecciones = Array.from({ length: 5 }, (_, i) => ({ id_direccion: String(i + 1), direccion: `Calle ${i + 1}`, referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: i === 0 }));
+
+  it('con cinco direcciones no permite agregar otra, informa el límite y no llama al Backend; editar una existente sigue permitido', async () => {
+    direcciones.listar.mockResolvedValue(cincoDirecciones);
+    direcciones.guardar.mockReset().mockResolvedValue(cincoDirecciones[1]);
+    vi.spyOn(TestBed.inject(SesionService), 'consultarCuenta').mockResolvedValue(perfil);
+    const fixture = TestBed.createComponent(CuentaPage);
+    fixture.detectChanges();
+    await fixture.componentInstance.cargar();
+    await vi.waitFor(() => expect(fixture.componentInstance.direcciones()).toHaveLength(5));
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    const html = fixture.nativeElement as HTMLElement;
+    expect(pagina.limiteAlcanzado()).toBe(true);
+    expect(html.textContent).toContain('Direcciones guardadas: 5 de 5 permitidas.');
+    expect(html.textContent).toContain('Alcanzó el límite de 5 direcciones');
+    const guardar = Array.from(html.querySelectorAll('button[type="submit"]')).find((b) => b.textContent?.includes('Guardar dirección')) as HTMLButtonElement;
+    expect(guardar.disabled).toBe(true);
+    pagina.formularioDireccion.patchValue({ direccion: 'Calle nueva' });
+    await pagina.guardarDireccion();
+    expect(direcciones.guardar).not.toHaveBeenCalled();
+    expect(pagina.avisoDirecciones()).toContain('límite de 5 direcciones');
+    pagina.editarDireccion(cincoDirecciones[1]);
+    expect(pagina.limiteAlcanzado()).toBe(false);
+    await pagina.guardarDireccion();
+    expect(direcciones.guardar).toHaveBeenCalledWith(expect.objectContaining({ direccion: 'Calle 2' }), '2');
+  });
+
+  it.each([
+    [400, 'entrada_invalida', 'Revise la dirección y las coordenadas'],
+    [401, 'sesion_no_valida', 'La sesión venció'],
+    [404, 'no_encontrado', 'ya no está disponible'],
+    [409, 'limite_direcciones', 'límite de 5 direcciones'],
+    [409, 'direccion_en_uso', 'utilizada por un pedido'],
+    [422, 'fuera_de_cobertura', 'fuera de la cobertura de domicilio de Junín'],
+    [422, 'direccion_sin_ubicacion', 'no tiene ubicación'],
+  ])('al guardar, el error %i %s se muestra en español y conserva lo escrito', async (estado, codigo, texto) => {
+    vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    direcciones.guardar.mockReset().mockRejectedValue(new DireccionError(estado, codigo));
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.formularioDireccion.patchValue({ direccion: 'Calle Central' });
+    await pagina.guardarDireccion();
+    expect(pagina.avisoDirecciones()).toContain(texto);
+    expect(pagina.formularioDireccion.controls.direccion.value).toBe('Calle Central');
+    expect(pagina.guardandoDireccion()).toBe(false);
+  });
+
+  it('las coordenadas fuera de Ecuador solo generan una ayuda y no impiden guardar; el Backend decide', async () => {
+    direcciones.cobertura.mockReset().mockResolvedValue(false);
+    direcciones.guardar.mockReset().mockResolvedValue({ id_direccion: '9', direccion: 'Calle', referencia: null, latitud: '40.41680000', longitud: '-3.70380000', principal: true });
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.formularioDireccion.patchValue({ direccion: 'Calle', latitud: '40.41680000', longitud: '-3.70380000' });
+    expect(pagina.avisoRangoEcuador()).toContain('fuera de Ecuador');
+    await pagina.guardarDireccion();
+    expect(direcciones.guardar).toHaveBeenCalledWith(expect.objectContaining({ latitud: '40.41680000', longitud: '-3.70380000' }), undefined);
+    pagina.formularioDireccion.patchValue({ latitud: '-0.93440000', longitud: '-80.21280000' });
+    expect(pagina.avisoRangoEcuador()).toBe('');
+    pagina.formularioDireccion.patchValue({ latitud: '', longitud: '' });
+    expect(pagina.avisoRangoEcuador()).toBe('');
+  });
+
+  it('al editar una dirección con ubicación se abre el mapa y mover el marcador actualiza latitud y longitud antes de guardar', async () => {
+    const direccion = { id_direccion: '4', direccion: 'Calle Central', referencia: null, latitud: '-0.93333333', longitud: '-80.20000000', principal: true };
+    direcciones.cobertura.mockReset().mockResolvedValue(true);
+    direcciones.guardar.mockReset().mockResolvedValue({ ...direccion, latitud: '-0.93440000', longitud: '-80.21280000' });
+    direcciones.listar.mockResolvedValue([direccion]);
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    await pagina.cargarDirecciones();
+    pagina.editarDireccion(direccion);
+    expect(pagina.mapaVisible()).toBe(true);
+    pagina.marcarPunto({ latitud: '-0.93440000', longitud: '-80.21280000' });
+    expect(pagina.formularioDireccion.controls.latitud.value).toBe('-0.93440000');
+    expect(pagina.formularioDireccion.controls.longitud.value).toBe('-80.21280000');
+    await pagina.guardarDireccion();
+    expect(direcciones.guardar).toHaveBeenCalledWith(expect.objectContaining({ latitud: '-0.93440000', longitud: '-80.21280000' }), '4');
+    pagina.editarDireccion({ ...direccion, latitud: null, longitud: null });
+    expect(pagina.mapaVisible()).toBe(false);
   });
 
   it('anti-rebote E15 consulta solo el último punto y muestra fuera sin impedir guardar', async () => {
