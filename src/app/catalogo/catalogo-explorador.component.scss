@@ -145,6 +145,10 @@ progress {
   overflow-wrap: anywhere;
 }
 
+.catalogo__presentacion {
+  color: #526175;
+}
+
 .catalogo__pie {
   display: flex;
   flex-wrap: wrap;
@@ -165,6 +169,21 @@ progress {
 
 .catalogo__pie .catalogo__agotado {
   color: #c62828;
+}
+
+.catalogo__comprar {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  margin-top: 12px;
+  color: #1565c0;
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
+.catalogo__comprar:focus-visible {
+  outline: 3px solid #1565c0;
+  outline-offset: 2px;
 }
 
 .catalogo__restablecer {

@@ -1,4 +1,5 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 
 import { CatalogoExploradorComponent, type ProductoCatalogoVista } from './catalogo-explorador.component';
 import { procesarEnWorker } from './catalogo-filtrado';
@@ -72,7 +73,7 @@ async function esperarResultado(fixture: ComponentFixture<CatalogoExploradorComp
 }
 
 describe('CatalogoExploradorComponent (aislado, sin API)', () => {
-  beforeEach(() => TestBed.configureTestingModule({ imports: [CatalogoExploradorComponent] }));
+  beforeEach(() => TestBed.configureTestingModule({ imports: [CatalogoExploradorComponent], providers: [provideRouter([])] }));
   afterEach(() => {
     vi.unstubAllGlobals();
     WorkerControlado.instancias = [];

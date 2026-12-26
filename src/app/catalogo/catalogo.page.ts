@@ -8,11 +8,13 @@ import {
   type ProductoCatalogoVista,
 } from './catalogo-explorador.component';
 import { CATALOGO_GATEWAY } from './catalogo-gateway';
+import { CatalogoPublicoGateway } from './catalogo-publico.gateway';
 
 @Component({
   selector: 'app-catalogo-page',
   standalone: true,
   imports: [IonContent, RouterLink, CatalogoExploradorComponent],
+  providers: [{ provide: CATALOGO_GATEWAY, useClass: CatalogoPublicoGateway }],
   templateUrl: './catalogo.page.html',
   styleUrl: './catalogo.page.scss',
 })

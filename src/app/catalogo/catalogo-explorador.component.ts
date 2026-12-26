@@ -9,6 +9,7 @@ import {
   SimpleChanges,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { IonButton } from '@ionic/angular';
 
 import {
@@ -26,6 +27,7 @@ export interface ProductoCatalogoVista {
   nombre: string;
   descripcion: string;
   categoria: string;
+  presentacion?: string;
   precio: number;
   disponible: boolean;
   imagenUrl?: string;
@@ -36,7 +38,7 @@ export type EstadoCatalogoVista = 'cargando' | 'listo' | 'error' | 'sin-servicio
 @Component({
   selector: 'app-catalogo-explorador',
   standalone: true,
-  imports: [FormsModule, IonButton],
+  imports: [FormsModule, IonButton, RouterLink],
   templateUrl: './catalogo-explorador.component.html',
   styleUrl: './catalogo-explorador.component.scss',
 })

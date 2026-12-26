@@ -125,12 +125,18 @@
               <p class="catalogo__categoria">{{ producto.categoria }}</p>
               <h3>{{ producto.nombre }}</h3>
               <p class="catalogo__descripcion">{{ producto.descripcion }}</p>
+              @if (producto.presentacion) {
+                <p class="catalogo__presentacion">Presentación: {{ producto.presentacion }}</p>
+              }
               <div class="catalogo__pie">
                 <strong>{{ precioVisible(producto.precio) }}</strong>
                 <span [class.catalogo__agotado]="!producto.disponible">
-                  {{ producto.disponible ? 'Disponible' : 'No disponible' }}
+                  {{ producto.disponible ? 'Disponible' : 'Agotado' }}
                 </span>
               </div>
+              @if (producto.disponible) {
+                <a class="catalogo__comprar" routerLink="/acceso">Inicie sesión para comprar</a>
+              }
             </div>
           </li>
         }
