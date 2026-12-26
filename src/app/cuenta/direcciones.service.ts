@@ -91,6 +91,7 @@ export class DireccionesService {
     const datos: unknown = await respuesta.json().catch(() => null);
     if (!this.sesion.credencialVigente(credencial)) throw new DireccionError(0, 'sesion_reemplazada');
     if (!respuesta.ok) throw new DireccionError(respuesta.status, objeto(datos) && typeof datos['error'] === 'string' ? datos['error'] : 'error');
+    if (respuesta.status === 204 && opciones.method === 'DELETE') return { eliminada: true };
     if (!objeto(datos)) throw new DireccionError(503, 'respuesta_invalida');
     return datos;
   }

@@ -88,9 +88,30 @@ describe('DireccionesService', () => {
     expect(JSON.parse(fetchDoble.mock.calls[0][1]?.body as string)).toEqual({ latitud: '-0.93333333', longitud: '-80.20000000' });
   });
 
+  it('acepta un DELETE 204 sin cuerpo como eliminación exitosa', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(TestBed.inject(DireccionesService).eliminar('4')).resolves.toBeUndefined();
+    expect(fetchDoble.mock.calls[0][1]?.method).toBe('DELETE');
+  });
+
+  it('rechaza respuestas 200 sin objeto en las demás operaciones y en DELETE', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 200 }));
+    const api = TestBed.inject(DireccionesService);
+    const datos = { direccion: direccion.direccion, referencia: null, latitud: direccion.latitud, longitud: direccion.longitud, principal: false };
+    for (const operacion of [() => api.listar(), () => api.guardar(datos), () => api.marcarPrincipal('4'), () => api.cobertura('-0.93333333', '-80.20000000'), () => api.eliminar('4')]) {
+      await expect(operacion()).rejects.toMatchObject({ estado: 503, codigo: 'respuesta_invalida' });
+    }
+  });
+
   it('401 invalida la credencial, pero una respuesta de otra sesión no filtra direcciones', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 401 }));
     await expect(TestBed.inject(DireccionesService).listar()).rejects.toMatchObject({ estado: 401, codigo: 'sesion_no_valida' });
+    expect(sesion.invalidarSiVigente).toHaveBeenCalledOnce();
+  });
+
+  it('un DELETE 401 sigue invalidando la credencial', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 401 }));
+    await expect(TestBed.inject(DireccionesService).eliminar('4')).rejects.toMatchObject({ estado: 401, codigo: 'sesion_no_valida' });
     expect(sesion.invalidarSiVigente).toHaveBeenCalledOnce();
   });
 
