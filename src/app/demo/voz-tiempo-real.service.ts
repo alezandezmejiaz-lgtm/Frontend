@@ -45,6 +45,8 @@ export class VozTiempoRealService {
   private fase = 0;
   private readonly fragmento = 2400;
   private reloj: ReturnType<typeof setInterval> | null = null;
+  private esperaLista: ReturnType<typeof setTimeout> | null = null;
+  private listaRecibida = false;
   private solicitud = 0;
   private credencial: CredencialSesion | null = null;
   private sesionVoz: SesionVoz | null = null;
@@ -120,9 +122,16 @@ export class VozTiempoRealService {
       urlApi.protocol = urlApi.protocol === 'https:' ? 'wss:' : 'ws:';
       const conexion = new WebSocket(urlApi.href, [`ticket.${datos.cliente.ticket}`]);
       this.conexion = conexion;
-      conexion.onopen = () => { if (this.conexion === conexion) void this.activarMicrofono(conexion); };
+      conexion.onopen = () => {
+        if (this.conexion !== conexion) return;
+        this.esperaLista = setTimeout(() => {
+          if (this.conexion === conexion && !this.listaRecibida)
+            this.fallar('El servicio de voz no confirmó que la sesión esté lista en 10 segundos. Puede continuar por texto.');
+        }, 10000);
+        void this.activarMicrofono(conexion);
+      };
       conexion.onmessage = (evento) => { if (this.conexion === conexion) this.recibir(evento.data); };
-      conexion.onerror = () => { if (this.conexion === conexion) this.fallar('Se perdió la conexión de voz. Puede continuar por texto.'); };
+      conexion.onerror = () => { if (this.conexion === conexion) this.aviso.set('Hay un problema con la conexión de voz. Puede continuar por texto.'); };
       conexion.onclose = () => { if (this.conexion === conexion) this.fallar('Se cerró la conexión de voz. Puede continuar por texto.'); };
     } catch {
       this.fallar('No se pudo conectar al servicio de voz. Puede continuar por texto.');
@@ -166,7 +175,7 @@ export class VozTiempoRealService {
       this.entrada.connect(procesador);
       procesador.connect(this.silencio);
       this.silencio.connect(contexto.destination);
-      if (this.conexion === conexion) this.estado.set('escuchando');
+      if (this.conexion === conexion && this.listaRecibida) this.estado.set('escuchando');
     } catch (error) {
       if (this.conexion !== conexion) return;
       const nombre = error instanceof Error ? error.name : '';
@@ -177,7 +186,7 @@ export class VozTiempoRealService {
   }
 
   private agregarMuestras(entrada: Float32Array, frecuencia: number): void {
-    if (!this.conexion || this.conexion.readyState !== WebSocket.OPEN || !this.flujo || !Number.isFinite(frecuencia) || frecuencia <= 0) return;
+    if (!this.listaRecibida || !this.conexion || this.conexion.readyState !== WebSocket.OPEN || !this.flujo || !Number.isFinite(frecuencia) || frecuencia <= 0) return;
     const paso = frecuencia / 24000;
     for (let i = this.fase; i < entrada.length; i += paso) {
       this.muestras.push(Math.max(-1, Math.min(1, entrada[Math.floor(i)])));
@@ -201,23 +210,36 @@ export class VozTiempoRealService {
     try { evento = JSON.parse(texto) as Record<string, unknown>; } catch { return; }
     switch (evento['type']) {
       case 'backend.estado':
-        if (evento['estado'] === 'cerrada') void this.finalizar(
+        if (evento['estado'] === 'lista' && !this.listaRecibida) {
+          this.listaRecibida = true;
+          if (this.esperaLista) clearTimeout(this.esperaLista);
+          this.esperaLista = null;
+          this.muestras = [];
+          this.fase = 0;
+          this.aviso.set('');
+          if (this.procesador) this.estado.set('escuchando');
+        } else if (evento['estado'] === 'cerrada') void this.finalizar(
           evento['motivo'] === 'duracion' ? 'Terminó el tiempo de conversación. Puede continuar por texto.' :
           evento['motivo'] === 'presupuesto' ? 'Se alcanzó el límite de uso. Puede continuar por texto.' :
+          evento['motivo'] === 'proveedor' ? 'El proveedor de voz no está disponible. Puede continuar por texto.' :
+          evento['motivo'] === 'conexion' ? 'Se perdió la conexión de voz. Puede continuar por texto.' :
           'Terminó la conversación de voz. Puede continuar por texto.');
         break;
-      case 'backend.error': this.fallar('El servicio de voz presentó un error. Puede continuar por texto.'); break;
+      case 'backend.error':
+        if (evento['codigo'] !== 'sesion_no_lista' && evento['codigo'] !== 'mensaje_no_permitido')
+          this.aviso.set('El servicio de voz presentó un error. Puede continuar por texto.');
+        break;
       case 'backend.rechazo':
         this.detenerAudio();
         if (evento['motivo'] === 'fuera_de_dominio' && typeof evento['texto'] === 'string')
           this.mensajes.update((actual) => [...actual, { origen: 'sistema', texto: evento['texto'] as string }]);
-        this.estado.set('escuchando');
+        if (this.listaRecibida) this.estado.set('escuchando');
         break;
       case 'input_audio_buffer.speech_started':
         this.detenerAudio();
-        this.estado.set('escuchando');
+        if (this.listaRecibida) this.estado.set('escuchando');
         break;
-      case 'input_audio_buffer.speech_stopped': this.estado.set('procesando'); break;
+      case 'input_audio_buffer.speech_stopped': if (this.listaRecibida) this.estado.set('procesando'); break;
       case 'response.output_audio.delta':
         if (typeof evento['delta'] === 'string') this.reproducir(evento['delta']);
         break;
@@ -232,7 +254,7 @@ export class VozTiempoRealService {
       case 'response.cancelled':
       case 'response.done':
         if (evento['type'] === 'response.cancelled') this.detenerAudio();
-        if (!this.cola.length) this.estado.set('escuchando');
+        if (!this.cola.length && this.listaRecibida) this.estado.set('escuchando');
         break;
     }
   }
@@ -264,7 +286,7 @@ export class VozTiempoRealService {
   }
 
   interrumpir(): void {
-    if (!this.conexion || this.conexion.readyState !== WebSocket.OPEN) return;
+    if (!this.listaRecibida || !this.conexion || this.conexion.readyState !== WebSocket.OPEN) return;
     this.detenerAudio();
     this.transcripcion.set('');
     try { this.conexion.send(JSON.stringify({ type: 'response.cancel' })); }
@@ -297,6 +319,9 @@ export class VozTiempoRealService {
     }
     if (this.reloj) clearInterval(this.reloj);
     this.reloj = null;
+    if (this.esperaLista) clearTimeout(this.esperaLista);
+    this.esperaLista = null;
+    this.listaRecibida = false;
     this.detenerAudio();
     this.entrada?.disconnect();
     this.procesador?.disconnect();

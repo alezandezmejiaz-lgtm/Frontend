@@ -91,14 +91,76 @@ describe('VozTiempoRealService · relé exclusivo del Backend', () => {
     vi.unstubAllGlobals();
   });
 
-  async function abrir(): Promise<{ servicio: VozTiempoRealService; socket: SocketDoble; audio: AudioDoble }> {
+  async function abrirPendiente(): Promise<{ servicio: VozTiempoRealService; socket: SocketDoble; audio: AudioDoble }> {
     const servicio = TestBed.inject(VozTiempoRealService);
     await servicio.iniciar('aac-001');
     const socket = SocketDoble.instancias[0];
     socket.abrir();
-    await vi.waitFor(() => expect(servicio.estado()).toBe('escuchando'));
+    await vi.waitFor(() => expect(servicio.modoCaptura()).not.toBeNull());
     return { servicio, socket, audio: AudioDoble.instancias[0] };
   }
+
+  async function abrir(): Promise<{ servicio: VozTiempoRealService; socket: SocketDoble; audio: AudioDoble }> {
+    const pendiente = await abrirPendiente();
+    pendiente.socket.enviar({ type: 'backend.estado', estado: 'lista' });
+    expect(pendiente.servicio.estado()).toBe('escuchando');
+    return pendiente;
+  }
+
+  it('mantiene conectando y descarta audio hasta recibir lista; transmite los fragmentos posteriores', async () => {
+    const { servicio, socket, audio } = await abrirPendiente();
+    expect(servicio.estado()).toBe('conectando');
+    audio.procesador?.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(0.25) } });
+    expect(socket.enviados).toHaveLength(0);
+    socket.enviar({ type: 'backend.estado', estado: 'lista' });
+    expect(servicio.estado()).toBe('escuchando');
+    audio.procesador?.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(2400).fill(0.25) } });
+    expect(socket.enviados[0]['type']).toBe('input_audio_buffer.append');
+  });
+
+  it('si lista no llega en 10 segundos detiene micrófono, cierra socket y elimina sesión', async () => {
+    const { servicio, socket } = await abrirPendiente();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(servicio.estado()).toBe('error');
+    expect(servicio.aviso()).toContain('10 segundos');
+    expect(servicio.aviso()).toContain('continuar por texto');
+    expect(detenerPista).toHaveBeenCalled();
+    expect(socket.cerrado).toBe(true);
+    expect(fetchDoble.mock.calls.at(-1)?.[1]?.method).toBe('DELETE');
+  });
+
+  it.each(['sesion_no_lista', 'mensaje_no_permitido'])('ignora backend.error %s sin cerrar ni adelantar el estado', async (codigo) => {
+    const { servicio, socket } = await abrirPendiente();
+    socket.enviar({ type: 'backend.error', codigo });
+    expect(servicio.estado()).toBe('conectando');
+    expect(servicio.aviso()).toBe('');
+    expect(socket.cerrado).toBe(false);
+    socket.enviar({ type: 'backend.estado', estado: 'lista' });
+    expect(servicio.estado()).toBe('escuchando');
+  });
+
+  it('otros backend.error solo avisan y permiten continuar hasta el cierre', async () => {
+    const { servicio, socket } = await abrir();
+    socket.enviar({ type: 'backend.error', codigo: 'fallo_temporal' });
+    expect(servicio.estado()).toBe('escuchando');
+    expect(servicio.aviso()).toContain('continuar por texto');
+    expect(socket.cerrado).toBe(false);
+  });
+
+  it.each([
+    ['usuario', 'Terminó la conversación'],
+    ['duracion', 'tiempo de conversación'],
+    ['presupuesto', 'límite de uso'],
+    ['proveedor', 'proveedor de voz'],
+    ['conexion', 'conexión de voz'],
+  ])('al cerrar por %s muestra el motivo y ofrece texto', async (motivo, mensaje) => {
+    const { servicio, socket } = await abrir();
+    socket.enviar({ type: 'backend.estado', estado: 'cerrada', motivo });
+    expect(servicio.aviso()).toContain(mensaje);
+    expect(servicio.aviso()).toContain('continuar por texto');
+    expect(servicio.estado()).toBe('finalizada');
+    expect(socket.cerrado).toBe(true);
+  });
 
   it('abre sesión con JWT, conecta solo al Backend con ticket en subprotocolo y transmite PCM16 en 100 ms', async () => {
     const { servicio, socket, audio } = await abrir();
