@@ -728,20 +728,38 @@ describe('TiendaPage · retiro y efectivo', () => {
   it('Ayuda muestra contacto del API, domingo cerrado y enlace de WhatsApp ecuatoriano sin transmitir datos de la cuenta', async () => {
     servicio.informacionNegocio.mockResolvedValue({ direccion: 'Calle Central, Junín', telefono: '0991234567',
       horarios: { zona: 'America/Guayaquil', dias: [
-        { dia: 0, abre: null, cierra: null }, { dia: 1, abre: '00:00', cierra: '24:00' },
+        { dia: 1, abre: '00:00', cierra: '24:00' }, { dia: 2, abre: '00:00', cierra: '24:00' },
+        { dia: 3, abre: '00:00', cierra: '24:00' }, { dia: 4, abre: '00:00', cierra: '24:00' },
+        { dia: 5, abre: '00:00', cierra: '24:00' }, { dia: 6, abre: '00:00', cierra: '24:00' },
       ] } });
     const { raiz } = await ayudaInformativa();
     expect(servicio.informacionNegocio).toHaveBeenCalledOnce();
     expect(raiz.textContent).toContain('Calle Central, Junín');
     expect(raiz.textContent).toContain('0991234567');
     expect(raiz.textContent).toContain('America/Guayaquil');
-    expect(raiz.querySelector('.ayuda-horarios')?.textContent).toContain('DomingoCerrado');
-    expect(raiz.querySelector('.ayuda-horarios')?.textContent).toContain('Lunes00:00 a 24:00');
+    const horarios = raiz.querySelector('.ayuda-horarios');
+    expect([...horarios!.querySelectorAll('dt')].map((dia) => dia.textContent?.trim())).toEqual([
+      'Lunes:', 'Martes:', 'Miércoles:', 'Jueves:', 'Viernes:', 'Sábado:', 'Domingo:',
+    ]);
+    expect([...horarios!.querySelectorAll('dd')].map((dia) => dia.textContent)).toEqual([
+      '00:00 a 24:00', '00:00 a 24:00', '00:00 a 24:00', '00:00 a 24:00', '00:00 a 24:00', '00:00 a 24:00', 'cerrado',
+    ]);
+    expect(horarios?.textContent).toContain('Domingo: cerrado');
     const enlace = raiz.querySelector('.ayuda-whatsapp') as HTMLAnchorElement;
     expect(enlace.getAttribute('href')).toBe('https://wa.me/593991234567');
     expect(enlace.getAttribute('target')).toBe('_blank');
     expect(enlace.getAttribute('rel')).toBe('noopener noreferrer');
     expect(raiz.textContent).toContain('No se envían datos de su cuenta');
+  });
+
+  it('Ayuda marca Cerrado también para un día laborable ausente en horarios.dias', async () => {
+    servicio.informacionNegocio.mockResolvedValue({ direccion: null, telefono: null,
+      horarios: { zona: 'America/Guayaquil', dias: [1, 2, 3, 5, 6].map((dia) => ({ dia, abre: '00:00', cierra: '24:00' })) } });
+    const { raiz } = await ayudaInformativa();
+    const horarios = raiz.querySelector('.ayuda-horarios')!;
+    expect(horarios.querySelectorAll('dt')).toHaveLength(7);
+    expect(horarios.textContent).toContain('Jueves: Cerrado');
+    expect(horarios.textContent).toContain('Domingo: cerrado');
   });
 
   it('Ayuda no inventa teléfono, dirección, correo ni WhatsApp cuando no están configurados', async () => {
@@ -750,6 +768,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(raiz.querySelector('.ayuda-whatsapp')).toBeNull();
     expect(raiz.querySelector('.ayuda-contacto')?.textContent).not.toMatch(/correo/i);
     expect(raiz.textContent).toContain('No hay horarios publicados todavía');
+    expect(raiz.querySelector('.ayuda-horarios')).toBeNull();
   });
 
   it('Ayuda muestra políticas aprobadas y 9 preguntas con acordeón controlable por teclado', async () => {

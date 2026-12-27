@@ -355,7 +355,7 @@
                 @if (horariosAyuda().length) {
                   <dl class="ayuda-horarios">
                     @for (dia of horariosAyuda(); track dia.dia) {
-                      <dt>{{ diasAyuda[dia.dia] }}</dt><dd>{{ dia.dia === 0 || !dia.abre || !dia.cierra ? 'Cerrado' : dia.abre + ' a ' + dia.cierra }}</dd>
+                      <dt>{{ diasAyuda[dia.dia] }}: </dt><dd>{{ dia.dia === 0 ? 'cerrado' : !dia.abre || !dia.cierra ? 'Cerrado' : dia.abre + ' a ' + dia.cierra }}</dd>
                     }
                   </dl>
                 } @else { <p>No hay horarios publicados todavía.</p> }

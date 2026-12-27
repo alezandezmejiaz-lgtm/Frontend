@@ -172,7 +172,11 @@ export class TiendaPage implements OnInit, OnDestroy {
     return /^[1-9]\d{7,14}$/.test(internacional) ? `https://wa.me/${internacional}` : null;
   });
   readonly diasAyuda = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-  readonly horariosAyuda = computed(() => this.informacionAyuda()?.horarios?.dias.slice().sort((a, b) => (a.dia + 6) % 7 - (b.dia + 6) % 7) ?? []);
+  readonly horariosAyuda = computed(() => {
+    const horarios = this.informacionAyuda()?.horarios;
+    if (!horarios) return [];
+    return [1, 2, 3, 4, 5, 6, 0].map((dia) => horarios.dias.find((item) => item.dia === dia) ?? { dia, abre: null, cierra: null });
+  });
   readonly preguntasAyuda = preguntasAyuda;
   readonly busquedaAyuda = signal('');
   readonly preguntaAbierta = signal<number | null>(null);
