@@ -53,7 +53,7 @@ export class VozTiempoRealService {
   private limpiando = false;
 
   async iniciar(asistente: AsistenteId): Promise<void> {
-    if (asistente !== 'aac-001' && asistente !== 'aac-002') throw new AsistenteError(400, 'voz_no_disponible');
+    if (asistente !== 'aac-001' && asistente !== 'aac-002' && asistente !== 'aac-003') throw new AsistenteError(400, 'voz_no_disponible');
     if (this.estado() === 'conectando' || this.conexion || this.sesionVoz) return;
     const credencial = this.sesion.capturarCredencial();
     if (!credencial) throw new AsistenteError(401, 'sesion_no_valida');
@@ -231,7 +231,7 @@ export class VozTiempoRealService {
         break;
       case 'backend.rechazo':
         this.detenerAudio();
-        if (evento['motivo'] === 'fuera_de_dominio' && typeof evento['texto'] === 'string')
+        if ((evento['motivo'] === 'fuera_de_dominio' || evento['motivo'] === 'sin_contexto') && typeof evento['texto'] === 'string')
           this.mensajes.update((actual) => [...actual, { origen: 'sistema', texto: evento['texto'] as string }]);
         if (this.listaRecibida) this.estado.set('escuchando');
         break;

@@ -80,6 +80,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly estado = signal<'cargando' | 'listo' | 'error'>('cargando');
   readonly mensaje = signal('');
   readonly productos = signal<Producto[]>([]);
+  readonly destacados = signal<Producto[]>([]);
   readonly categoriasPublicas = signal<Categoria[]>([]);
   readonly categoriaId = signal<string | null>(null);
   readonly cargandoCategorias = signal(false);
@@ -255,6 +256,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private consultaDatosBancarios = 0;
   private consultaNotificaciones = 0;
   private consultaDetalleProducto = 0;
+  private consultaDestacados = 0;
   private consultaSoporte = 0;
   private consultaInformacionAyuda = 0;
   private consultaDetalleSoporte = 0;
@@ -292,6 +294,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     const sujeto = this.sesion.sujeto;
     this.sujetoCompra = sujeto;
     void this.cargar();
+    void this.cargarDestacados();
     void this.cargarCategorias();
     if (sujeto) void this.cargarContadorNoLeidas();
     if (sujeto) void this.push.iniciar();
@@ -319,6 +322,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.consultaDatosBancarios++;
     this.consultaNotificaciones++;
     this.consultaDetalleProducto++;
+    this.consultaDestacados++;
     this.consultaSoporte++;
     this.consultaInformacionAyuda++;
     this.consultaDetalleSoporte++;
@@ -441,6 +445,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     if (this.procesando()) return;
     this.vista.set('catalogo');
     void this.cargar();
+    void this.cargarDestacados();
   }
 
   verCuenta(): void {
@@ -1080,7 +1085,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   async iniciarGrabacionVoz(): Promise<void> {
-    if (this.estadoVoz() !== 'inactivo' || this.enviandoAsistente() || this.conversacionActiva() || !this.vozDisponible() || this.asistenteActivo() === 'aac-003') return;
+    if (this.estadoVoz() !== 'inactivo' || this.enviandoAsistente() || this.conversacionActiva() || !this.vozDisponible()) return;
     const tipo = tipoGrabacionSoportado();
     if (tipo === null) {
       this.vozDisponible.set(false);
@@ -1197,7 +1202,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   async enviarVoz(): Promise<void> {
-    if (!this.confirmandoVoz() || this.enviandoAsistente() || this.asistenteActivo() === 'aac-003') return;
+    if (!this.confirmandoVoz() || this.enviandoAsistente()) return;
     const audio = this.grabacionVoz;
     const duracion = this.duracionVozMs();
     this.confirmandoVoz.set(false);
@@ -1244,7 +1249,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   async iniciarConversacionVoz(): Promise<void> {
-    if (this.asistenteActivo() === 'aac-003' || this.enviandoAsistente() || this.conversacionActiva() || this.estadoVoz() !== 'inactivo') return;
+    if (this.enviandoAsistente() || this.conversacionActiva() || this.estadoVoz() !== 'inactivo') return;
     this.liberarVoz();
     await this.conversacionVoz.iniciar(this.asistenteActivo());
   }
@@ -1461,6 +1466,17 @@ export class TiendaPage implements OnInit, OnDestroy {
       stock: p.stock_maximo_compra,
       imagenUrl: p.imagen_url,
     };
+  }
+
+  async cargarDestacados(): Promise<void> {
+    const actual = ++this.consultaDestacados;
+    this.destacados.set([]);
+    try {
+      const productos = await this.catalogoPublico.listarDestacados();
+      if (actual === this.consultaDestacados) this.destacados.set(productos.map((p) => this.convertirProducto(p)));
+    } catch {
+      if (actual === this.consultaDestacados) this.destacados.set([]);
+    }
   }
 
   async cargar(texto = this.texto, agregarPagina = false): Promise<void> {

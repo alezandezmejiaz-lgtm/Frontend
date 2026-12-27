@@ -65,6 +65,31 @@ describe('CatalogoPublicoService · contrato 2.1.3', () => {
     expect(fetchDoble).toHaveBeenCalledTimes(2);
   });
 
+  it('destacados consulta ruta pública sin credenciales y respeta el orden y el vacío', async () => {
+    const otro = { ...producto, id_producto: '2', nombre: 'Otro producto' };
+    const fetchDoble = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular({ datos: [otro, producto] }))
+      .mockResolvedValueOnce(simular({ datos: [] }));
+    const api = TestBed.inject(CatalogoPublicoService);
+    expect(await api.listarDestacados()).toEqual([otro, producto]);
+    expect(await api.listarDestacados()).toEqual([]);
+    expect(fetchDoble.mock.calls.map(([ruta]) => ruta)).toEqual(['/api/productos/destacados', '/api/productos/destacados']);
+    expect(fetchDoble.mock.calls[0][1]?.headers).toBeUndefined();
+  });
+
+  it('destacados descarta respuestas inválidas y comunica fallos al consumidor', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular({ datos: Array(9).fill(producto) }))
+      .mockResolvedValueOnce(simular({ datos: [{ ...producto, precio: 5 }] }))
+      .mockResolvedValueOnce(simular({ error: 'no_disponible' }, 503))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    const api = TestBed.inject(CatalogoPublicoService);
+    await expect(api.listarDestacados()).rejects.toMatchObject({ codigo: 'respuesta_invalida' });
+    await expect(api.listarDestacados()).rejects.toMatchObject({ codigo: 'respuesta_invalida' });
+    await expect(api.listarDestacados()).rejects.toMatchObject({ estado: 503, codigo: 'no_disponible' });
+    await expect(api.listarDestacados()).rejects.toMatchObject({ estado: 0, codigo: 'sin_conexion' });
+  });
+
   it('una falla de red se distingue de una respuesta mal formada', async () => {
     const api = TestBed.inject(CatalogoPublicoService);
     vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('offline'))

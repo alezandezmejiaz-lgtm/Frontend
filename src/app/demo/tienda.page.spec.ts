@@ -33,7 +33,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     datosBancarios: vi.fn(), registrarBancaMovil: vi.fn(), contactoNegocio: vi.fn(), informacionNegocio: vi.fn() };
   const direccionesApi = { listar: vi.fn(), guardar: vi.fn(), cobertura: vi.fn() };
   const notificacionesApi = { listar: vi.fn(), marcarLeida: vi.fn(), marcarTodas: vi.fn(), eliminar: vi.fn() };
-  const catalogoApi = { listarCategorias: vi.fn(), listarProductos: vi.fn(), obtenerProducto: vi.fn() };
+  const catalogoApi = { listarCategorias: vi.fn(), listarProductos: vi.fn(), listarDestacados: vi.fn(), obtenerProducto: vi.fn() };
   const estadoPushDoble = signal<EstadoPush>('no_configurado');
   const pushApi = { estado: estadoPushDoble.asReadonly(), iniciar: vi.fn(), activar: vi.fn(), desactivar: vi.fn() };
   const soporteApi = { crear: vi.fn(), listar: vi.fn(), detalle: vi.fn(), responder: vi.fn() };
@@ -87,6 +87,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     notificacionesApi.eliminar.mockReset().mockResolvedValue(undefined);
     catalogoApi.listarCategorias.mockReset().mockResolvedValue([]);
     catalogoApi.listarProductos.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
+    catalogoApi.listarDestacados.mockReset().mockResolvedValue([]);
     catalogoApi.obtenerProducto.mockReset().mockResolvedValue(productoPublico);
     estadoPushDoble.set('no_configurado');
     pushApi.iniciar.mockReset().mockResolvedValue(undefined);
@@ -892,7 +893,8 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(raiz.textContent).toContain('No se encontraron preguntas frecuentes');
   });
 
-  it('Soporte ofrece únicamente texto; Catálogo y Seguimiento muestran conversación y mensaje de voz', async () => {
+  it('Catálogo, Seguimiento y Soporte ofrecen las tres modalidades con texto siempre disponible', async () => {
+    prepararVoz();
     const { fixture, pagina, raiz, boton } = await abrirAsistentes();
     expect(boton('Iniciar conversación por voz')).toBeDefined();
     pagina.seleccionarAsistente('aac-002');
@@ -900,11 +902,29 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(boton('Iniciar conversación por voz')).toBeDefined();
     pagina.seleccionarAsistente('aac-003');
     fixture.detectChanges();
-    expect(boton('Iniciar conversación por voz')).toBeUndefined();
-    expect(boton('Grabar mensaje de voz')).toBeUndefined();
-    expect(raiz.querySelector('#titulo-voz-asistente')).toBeNull();
-    expect(raiz.querySelector('#titulo-conversacion-voz')).toBeNull();
+    expect(boton('Iniciar conversación por voz')).toBeDefined();
+    expect(boton('Grabar mensaje de voz')).toBeDefined();
+    expect(raiz.querySelector('#titulo-voz-asistente')).not.toBeNull();
+    expect(raiz.querySelector('#titulo-conversacion-voz')).not.toBeNull();
     expect(raiz.querySelector('#asistente-mensaje')).not.toBeNull();
+  });
+
+  it('Soporte exige confirmación antes de enviar voz grabada y muestra la respuesta validada en texto', async () => {
+    prepararVoz();
+    asistentesApi.enviarVoz.mockImplementation((asistente: AsistenteId) => responderAsistente({ origen: 'sistema', texto: 'Consulte horarios publicados en Contacto y ubicación.' })(asistente, 'Mensaje de voz'));
+    const { fixture, pagina, raiz, boton } = await abrirAsistentes();
+    pagina.seleccionarAsistente('aac-003');
+    await grabarVoz(pagina, fixture);
+    boton('Enviar mensaje de voz')?.click();
+    fixture.detectChanges();
+    expect(asistentesApi.enviarVoz).not.toHaveBeenCalled();
+    expect(raiz.textContent).toContain('al asistente Soporte');
+    boton('Confirmar y enviar')?.click();
+    await vi.waitFor(() => expect(pagina.estadoVoz()).toBe('inactivo'));
+    fixture.detectChanges();
+    expect(asistentesApi.enviarVoz).toHaveBeenCalledOnce();
+    expect(asistentesApi.enviarVoz.mock.calls[0][0]).toBe('aac-003');
+    expect(raiz.querySelector('[role="log"]')?.textContent).toContain('Consulte horarios publicados');
   });
 
   it('envía el mensaje al asistente activo, muestra el historial y limpia el campo', async () => {
@@ -1585,6 +1605,46 @@ describe('TiendaPage · retiro y efectivo', () => {
     await vi.waitFor(() => expect(pagina.productos()).toHaveLength(2));
     expect(catalogoApi.listarProductos).toHaveBeenLastCalledWith({ pagina: 2, limite: 20 });
     expect(pagina.productos()[1].id).toBe(2);
+  });
+
+  it('Inicio muestra destacados en orden con tarjetas del catálogo y agrega al carrito por el flujo existente', async () => {
+    const otro = { ...productoPublico, id_producto: '2', nombre: 'Producto destacado', precio: '3.25' };
+    catalogoApi.listarDestacados.mockResolvedValueOnce([otro, productoPublico]);
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.destacados()).toHaveLength(2));
+    fixture.detectChanges();
+    const raiz = fixture.nativeElement as HTMLElement;
+    const seccion = raiz.querySelector('[aria-labelledby="titulo-destacados"]') as HTMLElement;
+    expect(seccion.querySelectorAll('.rejilla article')).toHaveLength(2);
+    expect([...seccion.querySelectorAll('article h2')].map((titulo) => titulo.textContent)).toEqual(['Producto destacado', 'Producto reciente']);
+    expect(seccion.textContent).toContain('USD 3.25');
+    (seccion.querySelector('article > button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(pagina.cantidadDe(2)).toBe(1);
+    expect(raiz.querySelector('header')?.textContent).toContain('Carrito (1)');
+  });
+
+  it('Inicio omite la sección vacía o fallida sin bloquear catálogo y no repone respuestas antiguas', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(catalogoApi.listarDestacados).toHaveBeenCalledOnce());
+    fixture.detectChanges();
+    const raiz = fixture.nativeElement as HTMLElement;
+    expect(raiz.querySelector('#titulo-destacados')).toBeNull();
+    let resolver!: (valor: ProductoPublico[]) => void;
+    catalogoApi.listarDestacados.mockReturnValueOnce(new Promise((resolve) => { resolver = resolve; }))
+      .mockRejectedValueOnce(new CatalogoError(503, 'no_disponible'));
+    const anterior = pagina.cargarDestacados();
+    await pagina.cargarDestacados();
+    resolver([productoPublico]);
+    await anterior;
+    fixture.detectChanges();
+    expect(raiz.querySelector('#titulo-destacados')).toBeNull();
+    expect(pagina.estado()).toBe('listo');
+    expect(raiz.textContent).toContain('No existen resultados.');
   });
 
   it('muestra cargando, vacío diferenciado del error, y Reintentar tras un fallo del servidor', async () => {

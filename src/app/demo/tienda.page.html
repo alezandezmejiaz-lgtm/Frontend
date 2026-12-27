@@ -19,6 +19,26 @@
     @if (avisoCarrito()) { <p class="advertencia" role="status" aria-live="polite">{{ avisoCarrito() }}</p> }
 
     @if (vista() === 'catalogo') {
+      @if (destacados().length) {
+        <section aria-labelledby="titulo-destacados">
+          <h1 id="titulo-destacados">Productos destacados</h1>
+          <div class="rejilla">
+            @for (p of destacados(); track p.id) {
+              <article>
+                @if (imagenDe(p); as url) {
+                  <img [src]="url" [alt]="p.nombre" />
+                } @else {
+                  <p class="marcador-imagen">Sin imagen disponible</p>
+                }
+                <h2><button type="button" class="enlace" (click)="verDetalleProducto(p.id)">{{ p.nombre }}</button></h2>
+                <p>{{ p.categoria }} · {{ p.presentacion }}</p>
+                <strong>USD {{ p.precio.toFixed(2) }}</strong>
+                <button type="button" [disabled]="!p.disponible || cantidadDe(p.id) >= p.stock" (click)="cambiar(p, 1)">{{ p.disponible ? 'Agregar' : 'Agotado' }}</button>
+              </article>
+            }
+          </div>
+        </section>
+      }
       <form (submit)="$event.preventDefault(); buscarInmediato(buscador.value)">
         <input #buscador type="search" placeholder="Buscar productos" aria-label="Buscar productos" maxlength="40" (input)="buscarConRebote(buscador.value)" />
         <button type="submit">Buscar</button>
@@ -528,7 +548,6 @@
           <p>{{ mensajeAsistente().length }} / {{ limiteMensajeAsistente }}</p>
           <button type="submit" [disabled]="enviandoAsistente()">{{ enviandoAsistente() ? 'Enviando…' : 'Enviar' }}</button>
         </form>
-        @if (asistenteActivo() !== 'aac-003') {
         <section class="conversacion-voz" aria-labelledby="titulo-conversacion-voz">
           <h2 id="titulo-conversacion-voz">Conversación por voz en tiempo real</h2>
           <p>La respuesta proviene de un asistente de IA. El micrófono se solicita solo al iniciar; también puede escribir su mensaje.</p>
@@ -572,7 +591,6 @@
           }
           @if (avisoVoz()) { <p role="alert">{{ avisoVoz() }}</p> }
         </section>
-        }
       </section>
     } @else {
       <section class="compra" [attr.aria-label]="cotizacion()?.modalidad_entrega === 'domicilio' ? 'Registro de pedido a domicilio' : 'Registro de pedido para retiro'">

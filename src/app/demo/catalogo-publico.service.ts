@@ -119,6 +119,14 @@ export class CatalogoPublicoService {
     return datos as unknown as ListaProductosPublicos;
   }
 
+  async listarDestacados(): Promise<ProductoPublico[]> {
+    const datos = await this.solicitar('productos/destacados');
+    if (!objeto(datos) || !Array.isArray(datos.datos) || datos.datos.length > 8 || !datos.datos.every(productoValido)) {
+      throw new CatalogoError(503, 'respuesta_invalida');
+    }
+    return datos.datos;
+  }
+
   async obtenerProducto(id: string): Promise<ProductoPublico> {
     if (!/^[1-9]\d{0,18}$/.test(id)) throw new CatalogoError(400, 'entrada_invalida');
     const datos = await this.solicitar(`productos/${id}`);

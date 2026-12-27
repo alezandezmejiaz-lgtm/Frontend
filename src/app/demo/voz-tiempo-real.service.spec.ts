@@ -64,8 +64,8 @@ describe('VozTiempoRealService · relé exclusivo del Backend', () => {
   };
   const permiso = vi.fn(async () => ({ getTracks: () => [{ stop: detenerPista }] }));
   const detenerPista = vi.fn();
-  const sesionCreada = () => ({ id_sesion: 'sesion-1', asistente: 'aac-001', vigente_hasta: new Date(Date.now() + 120000).toISOString(),
-    limites: { duracion_maxima_ms: 60000 }, cliente: { ruta: '/api/asistentes/aac-001/voz/sesiones/sesion-1/conexion', ticket: 'solo-backend' } });
+  const sesionCreada = (asistente = 'aac-001') => ({ id_sesion: 'sesion-1', asistente, vigente_hasta: new Date(Date.now() + 120000).toISOString(),
+    limites: { duracion_maxima_ms: 60000 }, cliente: { ruta: `/api/asistentes/${asistente}/voz/sesiones/sesion-1/conexion`, ticket: 'solo-backend' } });
   let fetchDoble: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
@@ -80,8 +80,9 @@ describe('VozTiempoRealService · relé exclusivo del Backend', () => {
     vi.stubGlobal('AudioContext', AudioDoble);
     vi.stubGlobal('AudioWorkletNode', undefined);
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: permiso } });
-    fetchDoble = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, opciones) =>
-      opciones?.method === 'DELETE' ? new Response(JSON.stringify({}), { status: 200 }) : new Response(JSON.stringify(sesionCreada()), { status: 201 }));
+    fetchDoble = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, opciones) =>
+      opciones?.method === 'DELETE' ? new Response(JSON.stringify({}), { status: 200 }) :
+        new Response(JSON.stringify(sesionCreada(String(url).includes('/aac-003/') ? 'aac-003' : 'aac-001')), { status: 201 }));
     TestBed.configureTestingModule({ providers: [{ provide: SesionService, useValue: sesion }] });
   });
   afterEach(async () => {
@@ -282,10 +283,21 @@ describe('VozTiempoRealService · relé exclusivo del Backend', () => {
     expect(consola).not.toHaveBeenCalled();
   });
 
-  it('rechaza voz de Soporte antes de llamar a red o pedir micrófono', async () => {
-    await expect(TestBed.inject(VozTiempoRealService).iniciar('aac-003')).rejects.toMatchObject({ codigo: 'voz_no_disponible' });
-    expect(fetchDoble).not.toHaveBeenCalled();
-    expect(permiso).not.toHaveBeenCalled();
+  it('Soporte inicia una sesión autorizada, muestra derivación sin contexto y conserva la alternativa de texto', async () => {
+    const servicio = TestBed.inject(VozTiempoRealService);
+    await servicio.iniciar('aac-003');
+    expect(fetchDoble.mock.calls[0][0]).toBe('/api/asistentes/aac-003/voz/sesiones');
+    const socket = SocketDoble.instancias[0];
+    expect(socket.url).toMatch(/\/api\/asistentes\/aac-003\/voz\/sesiones\/sesion-1\/conexion$/);
+    socket.abrir();
+    await vi.waitFor(() => expect(servicio.modoCaptura()).not.toBeNull());
+    socket.enviar({ type: 'backend.estado', estado: 'lista' });
+    socket.enviar({ type: 'backend.rechazo', motivo: 'sin_contexto', texto: 'Puede crear una solicitud de soporte.' });
+    expect(servicio.mensajes()).toEqual([{ origen: 'sistema', texto: 'Puede crear una solicitud de soporte.' }]);
+    expect(servicio.estado()).toBe('escuchando');
+    expect(permiso).toHaveBeenCalledOnce();
+    await servicio.finalizar();
+    expect(fetchDoble.mock.calls.at(-1)?.[0]).toBe('/api/asistentes/aac-003/voz/sesiones/sesion-1');
   });
 
   it('el código del cliente de voz no contiene URL del proveedor de IA', () => {
