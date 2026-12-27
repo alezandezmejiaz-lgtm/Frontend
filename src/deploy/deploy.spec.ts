@@ -32,14 +32,16 @@ describe('plantillas de Cloudflare Pages', () => {
   it('limita orígenes, permite teselas OSM y evita scripts evaluables o inseguros', () => {
     const csp = cabeceras.match(/^  Content-Security-Policy: (.+)$/m)?.[1];
     expect(csp).toBeDefined();
-    expect(csp).toContain("script-src 'self' " + `'${hashScriptEnLineaGeneradoPorBuildAngular}'`);
+    expect(csp).toContain("script-src 'self' " + `'${hashScriptEnLineaGeneradoPorBuildAngular}'` + ' https://js.pusher.com;');
     expect(csp).toContain(estiloEnLineaExigidoPorBuildAngularIonic);
     expect(csp).toContain("img-src 'self' data: blob: https://tile.openstreetmap.org");
-    expect(csp).toContain("connect-src 'self' __API_ORIGEN__ __API_ORIGEN_WS__;");
+    expect(csp).toContain("connect-src 'self' __API_ORIGEN__ __API_ORIGEN_WS__ https://*.pushnotifications.pusher.com;");
     expect(csp?.match(/__API_ORIGEN__/g)).toHaveLength(1);
     expect(csp).not.toContain('unsafe-eval');
     expect(csp).not.toContain("script-src 'self' 'unsafe-inline'");
-    expect(cabeceras.match(/https:\/\/[^\s;'\"]+/g)).toEqual(['https://tile.openstreetmap.org']);
+    expect(cabeceras.match(/https:\/\/[^\s;'\"]+/g)).toEqual([
+      'https://js.pusher.com', 'https://tile.openstreetmap.org', 'https://*.pushnotifications.pusher.com',
+    ]);
     expect(cabeceras).not.toMatch(/(api[_-]?key|secret|password|token)\s*[:=]/i);
   });
 

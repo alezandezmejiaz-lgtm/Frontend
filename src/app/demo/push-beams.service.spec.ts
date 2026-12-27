@@ -136,12 +136,25 @@ describe('PushBeamsService · avisos del dispositivo', () => {
     const android = new ProveedorPushAndroid('  ', () => true, cargarPlugin);
     expect(android.estado()).toBe('no_configurado');
     expect(await android.iniciar()).toBe('no_configurado');
-    expect(await android.activar()).toBe('no_configurado');
+    expect(await android.activar(async () => tokenBeams())).toBe('no_configurado');
     expect(await android.desactivar()).toBe('no_configurado');
     expect(cargarPlugin).not.toHaveBeenCalled();
   });
 
   describe('adaptador Android con el plugin de notificaciones', () => {
+    const base = 'https://instancia-de-prueba.pushnotifications.pusher.com/device_api/v1/instances/instancia-de-prueba';
+    let peticiones: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      peticiones = vi.spyOn(globalThis, 'fetch').mockImplementation(async (entrada: RequestInfo | URL, opciones?: RequestInit) => {
+        if (entrada === '/api/notificaciones/beams-token') return simular({ token: tokenBeams() });
+        if (String(entrada) === `${base}/devices/fcm` && opciones?.method === 'POST') return simular({ id: 'dispositivo-1' });
+        if (String(entrada) === `${base}/devices/fcm/dispositivo-1/user` && opciones?.method === 'PUT') return simular({});
+        if (String(entrada) === `${base}/devices/fcm/dispositivo-1` && opciones?.method === 'DELETE') return simular({});
+        throw new Error('ruta_no_esperada');
+      });
+    });
+
     it('iniciar solo consulta el permiso sin solicitarlo ni registrar ni usar la red', async () => {
       const fetchDoble = vi.spyOn(globalThis, 'fetch');
       const servicio = configurar({ nativo: true, android: true });
@@ -164,17 +177,23 @@ describe('PushBeamsService · avisos del dispositivo', () => {
       expect(servicio.estado()).toBe('inactivo');
     });
 
-    it('activar con permiso concedido registra el dispositivo con el plugin y queda «pendiente del servidor» sin llamar a la red ni a Beams', async () => {
-      const fetchDoble = vi.spyOn(globalThis, 'fetch');
+    it('activar con permiso concedido registra en Beams y asocia con el token del Backend en orden', async () => {
+      const consola = vi.spyOn(console, 'log');
       plugin.checkPermissions.mockResolvedValue({ receive: 'prompt' });
       const servicio = configurar({ nativo: true, android: true });
       await servicio.activar();
-      expect(servicio.estado()).toBe('pendiente_servidor');
+      expect(servicio.estado()).toBe('activo');
       expect(plugin.requestPermissions).toHaveBeenCalledOnce();
       expect(plugin.addListener.mock.calls.map((c) => c[0])).toEqual(['registration', 'registrationError']);
       expect(plugin.register).toHaveBeenCalledOnce();
       expect(plugin.addListener.mock.invocationCallOrder[1]).toBeLessThan(plugin.register.mock.invocationCallOrder[0]);
-      expect(fetchDoble).not.toHaveBeenCalled();
+      expect(peticiones.mock.calls.map((llamada: Parameters<typeof fetch>) => llamada[0])).toEqual([
+        `${base}/devices/fcm`, '/api/notificaciones/beams-token', `${base}/devices/fcm/dispositivo-1/user`,
+      ]);
+      expect(JSON.parse(String(peticiones.mock.calls[0][1]?.body))).toEqual({ token: 'token-fcm-de-prueba', metadata: { sdkVersion: 'capacitor-1' } });
+      expect(peticiones.mock.calls[2][1]?.headers).toEqual({ Authorization: `Bearer ${tokenBeams()}` });
+      expect(JSON.stringify(consola.mock.calls)).not.toContain('token-fcm-de-prueba');
+      expect(JSON.stringify(consola.mock.calls)).not.toContain(tokenBeams());
       expect(cargarSdk).not.toHaveBeenCalled();
       expect(cliente.start).not.toHaveBeenCalled();
     });
@@ -184,7 +203,138 @@ describe('PushBeamsService · avisos del dispositivo', () => {
       const servicio = configurar({ nativo: true, android: true });
       await servicio.activar();
       expect(plugin.requestPermissions).not.toHaveBeenCalled();
+      expect(servicio.estado()).toBe('activo');
+    });
+
+    it('un registro Beams 400 termina en error sin asociar el usuario', async () => {
+      peticiones.mockImplementation(async (url: string) => url === `${base}/devices/fcm`
+        ? simular({ error: 'InvalidToken' }, 400) : simular({ token: tokenBeams() }));
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      expect(servicio.estado()).toBe('error');
+      expect(peticiones).toHaveBeenCalledOnce();
+      expect(plugin.retiradas).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([401, 403])('un %i al asociar no activa el dispositivo y permite desvincularlo', async (estado) => {
+      peticiones.mockImplementation(async (url: string, opciones?: RequestInit) => {
+        if (url === '/api/notificaciones/beams-token') return simular({ token: tokenBeams() });
+        if (opciones?.method === 'POST') return simular({ id: 'dispositivo-1' });
+        if (opciones?.method === 'PUT') return simular({}, estado);
+        return simular({});
+      });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      expect(servicio.estado()).toBe('error');
+      await servicio.desactivar();
+      expect(peticiones.mock.calls.some(([, opciones]: Parameters<typeof fetch>) => opciones?.method === 'DELETE')).toBe(true);
+      expect(plugin.unregister).toHaveBeenCalledOnce();
+    });
+
+    it('503 push_no_configurado desde el Backend deja pendiente y desvincula al desactivar', async () => {
+      peticiones.mockImplementation(async (url: string, opciones?: RequestInit) => {
+        if (url === '/api/notificaciones/beams-token') return simular({ error: 'push_no_configurado' }, 503);
+        if (opciones?.method === 'POST') return simular({ id: 'dispositivo-1' });
+        return simular({});
+      });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
       expect(servicio.estado()).toBe('pendiente_servidor');
+      expect(peticiones.mock.calls.some(([, opciones]: Parameters<typeof fetch>) => opciones?.method === 'PUT')).toBe(false);
+      await servicio.desactivar();
+      expect(peticiones.mock.calls.some(([, opciones]: Parameters<typeof fetch>) => opciones?.method === 'DELETE')).toBe(true);
+    });
+
+    it('cancela fetch después de 10 s y no marca el dispositivo como activo', async () => {
+      vi.useFakeTimers();
+      try {
+        peticiones.mockImplementation((_url: string, opciones?: RequestInit) => new Promise<Response>((_resolver, rechazar) => {
+          opciones?.signal?.addEventListener('abort', () => rechazar(new DOMException('Aborted', 'AbortError')));
+        }));
+        const servicio = configurar({ nativo: true, android: true });
+        const activacion = servicio.activar();
+        await vi.advanceTimersByTimeAsync(10000);
+        await activacion;
+        expect(servicio.estado()).toBe('error');
+        expect((peticiones.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('rotar token FCM registra y asocia una sola vez sin multiplicar escuchas', async () => {
+      let contador = 0;
+      peticiones.mockImplementation(async (url: string, opciones?: RequestInit) => {
+        if (url === '/api/notificaciones/beams-token') return simular({ token: tokenBeams() });
+        if (opciones?.method === 'POST') return simular({ id: `dispositivo-${++contador}` });
+        return simular({});
+      });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      plugin.checkPermissions.mockResolvedValue({ receive: 'granted' });
+      plugin.emitir('registration', { value: 'token-fcm-rotado' });
+      await vi.waitFor(() => expect(peticiones.mock.calls.filter(([, opciones]: Parameters<typeof fetch>) => opciones?.method === 'PUT')).toHaveLength(2));
+      const registros = peticiones.mock.calls.filter(([, opciones]: Parameters<typeof fetch>) => opciones?.method === 'POST');
+      expect(registros).toHaveLength(2);
+      expect(JSON.parse(String(registros[1][1]?.body)).token).toBe('token-fcm-rotado');
+      expect(plugin.addListener).toHaveBeenCalledTimes(2);
+      await servicio.desactivar();
+      expect(peticiones.mock.calls.filter(([, opciones]: Parameters<typeof fetch>) => opciones?.method === 'DELETE')).toHaveLength(2);
+    });
+
+    it('desactivar sin id re-registra de forma idempotente y borra el dispositivo', async () => {
+      const android = new ProveedorPushAndroid('instancia-de-prueba', () => true, cargarPlugin);
+      const solicitud = vi.fn(async () => tokenBeams());
+      let registros = 0;
+      peticiones.mockImplementation(async (_url: string, opciones?: RequestInit) => {
+        if (opciones?.method === 'POST') {
+          if (++registros === 1) throw new Error('sin_red');
+          return simular({ id: 'dispositivo-1' });
+        }
+        return simular({});
+      });
+      expect(await android.activar(solicitud)).toBe('error');
+      expect(await android.desactivar()).toBe('inactivo');
+      expect(registros).toBe(2);
+      expect(peticiones.mock.calls.some(([, opciones]: Parameters<typeof fetch>) => opciones?.method === 'DELETE')).toBe(true);
+      expect(plugin.unregister).toHaveBeenCalledOnce();
+    });
+
+    it('no persiste token FCM, token Beams ni id en almacenamiento del dispositivo', async () => {
+      const local = vi.spyOn(localStorage, 'setItem');
+      const sesionWeb = vi.spyOn(sessionStorage, 'setItem');
+      const abrir = vi.fn();
+      vi.stubGlobal('indexedDB', { open: abrir });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      await servicio.desactivar();
+      expect(local).not.toHaveBeenCalled();
+      expect(sesionWeb).not.toHaveBeenCalled();
+      expect(abrir).not.toHaveBeenCalled();
+    });
+
+    it('con el permiso revocado al desactivar queda bloqueado y borra la asociación', async () => {
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      plugin.checkPermissions.mockResolvedValue({ receive: 'denied' });
+      await servicio.desactivar();
+      expect(servicio.estado()).toBe('bloqueado');
+      expect(peticiones.mock.calls.some(([, opciones]: Parameters<typeof fetch>) => opciones?.method === 'DELETE')).toBe(true);
+    });
+
+    it('si la sesión cambia durante la activación Android desactiva y borra el dispositivo', async () => {
+      peticiones.mockImplementation(async (url: string, opciones?: RequestInit) => {
+        if (url === '/api/notificaciones/beams-token') {
+          credencialDoble.generacion = 2;
+          return simular({ token: tokenBeams() });
+        }
+        if (opciones?.method === 'POST') return simular({ id: 'dispositivo-1' });
+        return simular({});
+      });
+      const servicio = configurar({ nativo: true, android: true });
+      await servicio.activar();
+      expect(servicio.estado()).toBe('inactivo');
+      expect(peticiones.mock.calls.some(([, opciones]: Parameters<typeof fetch>) => opciones?.method === 'PUT')).toBe(false);
+      expect(peticiones.mock.calls.some(([, opciones]: Parameters<typeof fetch>) => opciones?.method === 'DELETE')).toBe(true);
+      expect(plugin.unregister).toHaveBeenCalledOnce();
     });
 
     it('permiso denegado al solicitarlo queda bloqueado sin registrar', async () => {
@@ -230,7 +380,7 @@ describe('PushBeamsService · avisos del dispositivo', () => {
       expect(servicio.estado()).toBe('error');
       cargarPlugin.mockRejectedValueOnce(new Error('sin_plugin'));
       const otro = new ProveedorPushAndroid('instancia-de-prueba', () => true, cargarPlugin);
-      expect(await otro.activar()).toBe('error');
+      expect(await otro.activar(async () => tokenBeams())).toBe('error');
     });
 
     it('si el registro no responde en 15 s termina en error', async () => {
@@ -252,7 +402,7 @@ describe('PushBeamsService · avisos del dispositivo', () => {
       expect(plugin.unregister).not.toHaveBeenCalled();
       expect(servicio.estado()).toBe('inactivo');
       await servicio.activar();
-      expect(servicio.estado()).toBe('pendiente_servidor');
+      expect(servicio.estado()).toBe('activo');
       await servicio.desactivar();
       expect(plugin.unregister).toHaveBeenCalledOnce();
       expect(plugin.retiradas).toHaveBeenCalledTimes(2);

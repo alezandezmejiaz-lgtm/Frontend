@@ -34,7 +34,8 @@ export interface PluginPushAndroid {
   requestPermissions(): Promise<{ receive: string }>;
   register(): Promise<void>;
   unregister(): Promise<void>;
-  addListener(evento: 'registration' | 'registrationError', respuesta: (dato: unknown) => void): Promise<ManejadorPushAndroid>;
+  addListener(evento: 'registration', respuesta: (dato: { value: string }) => void): Promise<ManejadorPushAndroid>;
+  addListener(evento: 'registrationError', respuesta: (dato: unknown) => void): Promise<ManejadorPushAndroid>;
 }
 
 export const PUSH_BEAMS_INSTANCE_ID = new InjectionToken<string>('PUSH_BEAMS_INSTANCE_ID', {
@@ -158,12 +159,18 @@ export class ProveedorPushAndroid implements ProveedorPush {
   private plugin: PluginPushAndroid | null = null;
   private escuchas: ManejadorPushAndroid[] = [];
   private registrado = false;
+  private tokenFcm: string | null = null;
+  private dispositivoId: string | null = null;
+  private idsAnteriores: string[] = [];
+  private operacion: Promise<void> = Promise.resolve();
+  private version = 0;
   private actual: EstadoPush;
 
   constructor(
-    instanceId: string,
+    private readonly instanceId: string,
     plataformaAndroid: () => boolean,
     private readonly cargarPlugin: () => Promise<PluginPushAndroid>,
+    private readonly alCambiarEstado: (estado: EstadoPush) => void = () => undefined,
   ) {
     this.actual = !instanceId.trim() ? 'no_configurado' : plataformaAndroid() ? 'inactivo' : 'no_disponible';
   }
@@ -185,51 +192,143 @@ export class ProveedorPushAndroid implements ProveedorPush {
     } catch { return this.actual = 'inactivo'; }
   }
 
-  async activar(): Promise<EstadoPush> {
-    if (this.cerrado() || this.actual === 'activando') return this.actual;
+  async activar(obtenerToken: () => Promise<string>): Promise<EstadoPush> {
+    if (this.cerrado() || this.actual === 'activando' || this.actual === 'activo') return this.actual;
     this.actual = 'activando';
+    const version = ++this.version;
     try {
       const plugin = await this.cargar();
       let permiso = (await plugin.checkPermissions()).receive;
       if (permiso === 'prompt' || permiso === 'prompt-with-rationale') permiso = (await plugin.requestPermissions()).receive;
       if (permiso !== 'granted') return this.actual = permiso === 'denied' ? 'bloqueado' : 'inactivo';
-      await this.esperarRegistro(plugin);
+      const token = await this.esperarRegistro(plugin, obtenerToken, version);
+      if (version !== this.version) return this.actual;
       this.registrado = true;
-      return this.actual = 'pendiente_servidor';
-    } catch {
+      this.tokenFcm = token;
+      this.operacion = this.asociar(token, obtenerToken, version);
+      await this.operacion;
+      return this.actual = 'activo';
+    } catch (error) {
       await this.quitarEscuchas();
+      if (version !== this.version) return this.actual;
+      if (error instanceof PushError && error.estado === 503 && error.codigo === 'push_no_configurado') return this.actual = 'pendiente_servidor';
       return this.actual = 'error';
     }
   }
 
   async desactivar(): Promise<EstadoPush> {
     if (this.cerrado()) return this.actual;
+    ++this.version;
     const plugin = this.plugin;
     if (!plugin) return this.actual = this.actual === 'bloqueado' ? 'bloqueado' : 'inactivo';
+    await this.quitarEscuchas();
+    await this.operacion.catch(() => undefined);
+    let fallo = false;
     try {
-      await this.quitarEscuchas();
-      if (this.registrado) {
-        await plugin.unregister();
-        this.registrado = false;
+      for (const id of [...this.idsAnteriores]) {
+        await this.peticion(`/devices/fcm/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        this.idsAnteriores = this.idsAnteriores.filter((anterior) => anterior !== id);
       }
-      return this.actual = 'inactivo';
-    } catch { return this.actual = 'error'; }
+      if (this.dispositivoId || this.tokenFcm) {
+        const id = this.dispositivoId ?? await this.registrarDispositivo(this.tokenFcm!);
+        await this.peticion(`/devices/fcm/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        this.dispositivoId = null;
+        this.tokenFcm = null;
+      }
+    } catch { fallo = true; }
+    if (this.registrado) {
+      try { await plugin.unregister(); this.registrado = false; }
+      catch { fallo = true; }
+    }
+    if (fallo) return this.actual = 'error';
+    try { return this.actual = (await plugin.checkPermissions()).receive === 'denied' ? 'bloqueado' : 'inactivo'; }
+    catch { return this.actual = 'inactivo'; }
   }
 
-  private esperarRegistro(plugin: PluginPushAndroid): Promise<void> {
-    return new Promise<void>((resolver, rechazar) => {
+  private async peticion(ruta: string, opciones: RequestInit): Promise<Response> {
+    const control = new AbortController();
+    const temporizador = setTimeout(() => control.abort(), 10000);
+    try {
+      const id = encodeURIComponent(this.instanceId.trim());
+      const respuesta = await fetch(`https://${id}.pushnotifications.pusher.com/device_api/v1/instances/${id}${ruta}`, {
+        ...opciones, signal: control.signal, cache: 'no-store',
+      });
+      if (!respuesta.ok) throw new PushError(respuesta.status, 'beams_error');
+      return respuesta;
+    } finally { clearTimeout(temporizador); }
+  }
+
+  private async registrarDispositivo(token: string): Promise<string> {
+    const respuesta = await this.peticion('/devices/fcm', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, metadata: { sdkVersion: 'capacitor-1' } }),
+    });
+    const datos: unknown = await respuesta.json();
+    if (!datos || typeof datos !== 'object' || !('id' in datos) || typeof datos.id !== 'string' || !datos.id) {
+      throw new PushError(502, 'respuesta_invalida');
+    }
+    return datos.id;
+  }
+
+  private async asociar(token: string, obtenerToken: () => Promise<string>, version: number): Promise<void> {
+    if (version !== this.version) return;
+    const id = await this.registrarDispositivo(token);
+    const anterior = this.dispositivoId;
+    if (anterior && anterior !== id && !this.idsAnteriores.includes(anterior)) this.idsAnteriores.push(anterior);
+    this.dispositivoId = id;
+    if (version !== this.version) return;
+    const beamsToken = await obtenerToken();
+    usuarioDeToken(beamsToken);
+    if (version !== this.version) return;
+    await this.peticion(`/devices/fcm/${encodeURIComponent(id)}/user`, {
+      method: 'PUT', headers: { Authorization: `Bearer ${beamsToken}` },
+    });
+    for (const previo of [...this.idsAnteriores]) {
+      await this.peticion(`/devices/fcm/${encodeURIComponent(previo)}`, { method: 'DELETE' });
+      this.idsAnteriores = this.idsAnteriores.filter((anterior) => anterior !== previo);
+    }
+    if (version === this.version) { this.actual = 'activo'; this.alCambiarEstado(this.actual); }
+  }
+
+  private esperarRegistro(plugin: PluginPushAndroid, obtenerToken: () => Promise<string>, version: number): Promise<string> {
+    return new Promise<string>((resolver, rechazar) => {
       let temporizador: ReturnType<typeof setTimeout> | null = null;
-      const terminar = (error?: unknown) => {
+      let terminado = false;
+      const terminar = (token?: string, error?: unknown) => {
+        if (terminado) return;
+        terminado = true;
         if (temporizador) clearTimeout(temporizador);
-        if (error === undefined) resolver(); else rechazar(error);
+        if (error === undefined && token) resolver(token); else rechazar(error ?? new PushError(503, 'registro_fallido'));
       };
       void (async () => {
         try {
-          this.escuchas.push(await plugin.addListener('registration', () => terminar()));
-          this.escuchas.push(await plugin.addListener('registrationError', () => terminar(new PushError(503, 'registro_fallido'))));
-          temporizador = setTimeout(() => terminar(new PushError(503, 'registro_expirado')), 15000);
+          this.escuchas.push(await plugin.addListener('registration', (dato) => {
+            const token = dato && typeof dato === 'object' && 'value' in dato && typeof dato.value === 'string' ? dato.value : '';
+            if (!token) { terminar(undefined, new PushError(503, 'registro_fallido')); return; }
+            if (!terminado) { terminar(token); return; }
+            if (version !== this.version || token === this.tokenFcm) return;
+            this.tokenFcm = token;
+            this.operacion = this.operacion.catch(() => undefined).then(async () => {
+              if (version !== this.version) return;
+              if ((await plugin.checkPermissions()).receive !== 'granted') {
+                void this.desactivar().then((estado) => this.alCambiarEstado(estado));
+                return;
+              }
+              await this.asociar(token, obtenerToken, version);
+            }).catch((error: unknown) => {
+              if (version === this.version) {
+                this.actual = error instanceof PushError && error.estado === 503 && error.codigo === 'push_no_configurado' ? 'pendiente_servidor' : 'error';
+                this.alCambiarEstado(this.actual);
+              }
+            });
+          }));
+          this.escuchas.push(await plugin.addListener('registrationError', () => {
+            if (!terminado) terminar(undefined, new PushError(503, 'registro_fallido'));
+            else if (version === this.version) { this.actual = 'error'; this.alCambiarEstado(this.actual); }
+          }));
+          temporizador = setTimeout(() => terminar(undefined, new PushError(503, 'registro_expirado')), 15000);
           await plugin.register();
-        } catch (error) { terminar(error ?? new PushError(503, 'registro_fallido')); }
+        } catch (error) { terminar(undefined, error ?? new PushError(503, 'registro_fallido')); }
       })();
     });
   }
@@ -247,7 +346,7 @@ export class PushBeamsService {
   private readonly instanceId = inject(PUSH_BEAMS_INSTANCE_ID);
   private readonly proveedor: ProveedorPush | null = this.instanceId.trim()
     ? (inject(PUSH_BEAMS_NATIVO)
-      ? new ProveedorPushAndroid(this.instanceId, inject(PUSH_ANDROID_PLATAFORMA), inject(PUSH_ANDROID_PLUGIN))
+      ? new ProveedorPushAndroid(this.instanceId, inject(PUSH_ANDROID_PLATAFORMA), inject(PUSH_ANDROID_PLUGIN), (estado) => this.estadoInterno.set(estado))
       : new ProveedorPushWeb(this.instanceId, inject(PUSH_BEAMS_SDK), inject(PUSH_BEAMS_COMPATIBLE)))
     : null;
   private readonly estadoInterno = signal<EstadoPush>(this.proveedor ? this.proveedor.estado() : 'no_configurado');
@@ -277,6 +376,7 @@ export class PushBeamsService {
   }
 
   private async solicitarToken(credencial: CredencialSesion): Promise<string> {
+    if (!this.sesion.credencialVigente(credencial)) throw new PushError(0, 'sesion_reemplazada');
     let respuesta: Response;
     try {
       respuesta = await fetch(apiUrl('/notificaciones/beams-token'), {
