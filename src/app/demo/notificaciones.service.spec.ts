@@ -100,4 +100,33 @@ describe('NotificacionesService · contrato 14.1.3', () => {
     await expect(TestBed.inject(NotificacionesService).listar()).rejects.toMatchObject({ estado: 401, codigo: 'sesion_no_valida' });
     expect(fetchDoble).not.toHaveBeenCalled();
   });
+
+  it('elimina por DELETE con la credencial del titular y valida la confirmación del servidor', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(simular({ eliminada: true }))
+      .mockResolvedValueOnce(simular({ eliminada: false }));
+    const api = TestBed.inject(NotificacionesService);
+    await expect(api.eliminar('6')).resolves.toBeUndefined();
+    expect(fetchDoble.mock.calls[0][0]).toBe('/api/notificaciones/6');
+    expect(fetchDoble.mock.calls[0][1]).toEqual(expect.objectContaining({ method: 'DELETE', cache: 'no-store',
+      headers: { Authorization: 'Bearer jwt-en-memoria' } }));
+    expect(fetchDoble.mock.calls[0][1]?.body).toBeUndefined();
+    await expect(api.eliminar('6')).rejects.toMatchObject({ estado: 503, codigo: 'respuesta_invalida' });
+    await expect(api.eliminar('../6')).rejects.toMatchObject({ estado: 400, codigo: 'entrada_invalida' });
+    expect(fetchDoble).toHaveBeenCalledTimes(2);
+  });
+
+  it('DELETE distingue 404, 401, 503 y fallo de red sin ocultar el error', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular({ error: 'no_encontrado' }, 404))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(simular({ error: 'no_disponible' }, 503))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    const api = TestBed.inject(NotificacionesService);
+    await expect(api.eliminar('6')).rejects.toMatchObject({ estado: 404, codigo: 'no_encontrado' });
+    await expect(api.eliminar('6')).rejects.toMatchObject({ estado: 401, codigo: 'sesion_no_valida' });
+    expect(sesion.invalidar).toHaveBeenCalledOnce();
+    await expect(api.eliminar('6')).rejects.toMatchObject({ estado: 503 });
+    await expect(api.eliminar('6')).rejects.toMatchObject({ estado: 0, codigo: 'sin_conexion' });
+    expect(fetchDoble).toHaveBeenCalledTimes(4);
+  });
 });

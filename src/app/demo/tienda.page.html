@@ -291,10 +291,10 @@
           </div>
         }
         <nav aria-label="Filtro de notificaciones">
-          <button type="button" class="chip" [class.activa]="filtroNotificaciones() === 'todas'" [attr.aria-pressed]="filtroNotificaciones() === 'todas'" [disabled]="cargandoNotificaciones()" (click)="filtrarNotificaciones('todas')">Todas</button>
-          <button type="button" class="chip" [class.activa]="filtroNotificaciones() === 'no_leidas'" [attr.aria-pressed]="filtroNotificaciones() === 'no_leidas'" [disabled]="cargandoNotificaciones()" (click)="filtrarNotificaciones('no_leidas')">No leídas</button>
+          <button type="button" class="chip" [class.activa]="filtroNotificaciones() === 'todas'" [attr.aria-pressed]="filtroNotificaciones() === 'todas'" [disabled]="cargandoNotificaciones() || eliminandoNotificacion() !== null" (click)="filtrarNotificaciones('todas')">Todas</button>
+          <button type="button" class="chip" [class.activa]="filtroNotificaciones() === 'no_leidas'" [attr.aria-pressed]="filtroNotificaciones() === 'no_leidas'" [disabled]="cargandoNotificaciones() || eliminandoNotificacion() !== null" (click)="filtrarNotificaciones('no_leidas')">No leídas</button>
         </nav>
-        <button type="button" [disabled]="cargandoNotificaciones() || marcandoTodasNotificaciones() || marcandoNotificacion() !== null" (click)="marcarTodasNotificacionesLeidas()">
+        <button type="button" [disabled]="cargandoNotificaciones() || marcandoTodasNotificaciones() || marcandoNotificacion() !== null || eliminandoNotificacion() !== null" (click)="marcarTodasNotificacionesLeidas()">
           {{ marcandoTodasNotificaciones() ? 'Marcando todas…' : 'Marcar todas como leídas' }}
         </button>
         @if (cargandoNotificaciones()) { <p role="status">Cargando notificaciones…</p> }
@@ -313,17 +313,27 @@
             <p>{{ item.mensaje }}</p>
             <p>{{ item.fecha }} · {{ item.leida ? 'Leída' : 'No leída' }}</p>
             @if (!item.leida) {
-              <button type="button" [disabled]="marcandoNotificacion() !== null || marcandoTodasNotificaciones()" (click)="marcarNotificacionLeida(item.id_notificacion)">
+              <button type="button" [disabled]="marcandoNotificacion() !== null || marcandoTodasNotificaciones() || eliminandoNotificacion() !== null" (click)="marcarNotificacionLeida(item.id_notificacion)">
                 {{ marcandoNotificacion() === item.id_notificacion ? 'Marcando…' : 'Marcar como leída' }}
               </button>
+            }
+            @if (confirmandoEliminarNotificacion() === item.id_notificacion) {
+              <div role="group" [attr.aria-label]="'Confirmar eliminación de ' + (item.titulo || item.id_notificacion)">
+                <p>¿Eliminar esta notificación?</p>
+                <button type="button" [attr.aria-label]="'Eliminar notificacion ' + (item.titulo || item.id_notificacion)" [disabled]="eliminandoNotificacion() !== null" (click)="eliminarNotificacion(item.id_notificacion)">Eliminar</button>
+                <button type="button" [disabled]="eliminandoNotificacion() !== null" (click)="cancelarEliminarNotificacion()">Cancelar</button>
+                @if (eliminandoNotificacion() === item.id_notificacion) { <p role="status">Eliminando notificación…</p> }
+              </div>
+            } @else {
+              <button type="button" [attr.aria-label]="'Eliminar notificacion ' + (item.titulo || item.id_notificacion)" [disabled]="cargandoNotificaciones() || eliminandoNotificacion() !== null || marcandoNotificacion() !== null || marcandoTodasNotificaciones()" (click)="pedirEliminarNotificacion(item.id_notificacion)">Eliminar</button>
             }
           </article>
         }
         @if (notificaciones().length) {
           <p role="status">{{ paginaNotificaciones().total }} notificaciones · página {{ paginaNotificaciones().pagina }}</p>
           <nav aria-label="Páginas de notificaciones">
-            <button type="button" [disabled]="cargandoNotificaciones() || paginaNotificaciones().pagina <= 1" (click)="cargarNotificaciones(paginaNotificaciones().pagina - 1)">Anterior</button>
-            <button type="button" [disabled]="cargandoNotificaciones() || paginaNotificaciones().pagina * paginaNotificaciones().limite >= paginaNotificaciones().total" (click)="cargarNotificaciones(paginaNotificaciones().pagina + 1)">Siguiente</button>
+            <button type="button" [disabled]="cargandoNotificaciones() || eliminandoNotificacion() !== null || paginaNotificaciones().pagina <= 1" (click)="cargarNotificaciones(paginaNotificaciones().pagina - 1)">Anterior</button>
+            <button type="button" [disabled]="cargandoNotificaciones() || eliminandoNotificacion() !== null || paginaNotificaciones().pagina * paginaNotificaciones().limite >= paginaNotificaciones().total" (click)="cargarNotificaciones(paginaNotificaciones().pagina + 1)">Siguiente</button>
           </nav>
         }
       </section>

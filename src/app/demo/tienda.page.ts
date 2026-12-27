@@ -160,6 +160,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly noLeidas = signal(0);
   readonly marcandoNotificacion = signal<string | null>(null);
   readonly marcandoTodasNotificaciones = signal(false);
+  readonly confirmandoEliminarNotificacion = signal<string | null>(null);
+  readonly eliminandoNotificacion = signal<string | null>(null);
   readonly vistaAyuda = signal<'lista' | 'nueva' | 'detalle'>('lista');
   readonly informacionAyuda = signal<InformacionNegocio | null>(null);
   readonly cargandoInformacionAyuda = signal(false);
@@ -726,15 +728,16 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   filtrarNotificaciones(filtro: 'todas' | 'no_leidas'): void {
-    if (this.filtroNotificaciones() === filtro) return;
+    if (this.filtroNotificaciones() === filtro || this.eliminandoNotificacion()) return;
     this.filtroNotificaciones.set(filtro);
     void this.cargarNotificaciones(1);
   }
 
   async cargarNotificaciones(pagina = 1): Promise<void> {
-    if (this.cargandoNotificaciones() || pagina < 1) return;
+    if (this.cargandoNotificaciones() || this.eliminandoNotificacion() || pagina < 1) return;
     const actual = ++this.consultaNotificaciones;
     const sujeto = this.sesion.sujeto;
+    this.confirmandoEliminarNotificacion.set(null);
     this.notificaciones.set([]);
     this.avisoNotificaciones.set('');
     this.cargandoNotificaciones.set(true);
@@ -754,7 +757,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   async marcarNotificacionLeida(id: string): Promise<void> {
-    if (this.marcandoNotificacion() || this.marcandoTodasNotificaciones()) return;
+    if (this.marcandoNotificacion() || this.marcandoTodasNotificaciones() || this.eliminandoNotificacion()) return;
     const sujeto = this.sesion.sujeto;
     this.marcandoNotificacion.set(id);
     this.avisoNotificaciones.set('');
@@ -767,7 +770,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   async marcarTodasNotificacionesLeidas(): Promise<void> {
-    if (this.marcandoNotificacion() || this.marcandoTodasNotificaciones()) return;
+    if (this.marcandoNotificacion() || this.marcandoTodasNotificaciones() || this.eliminandoNotificacion()) return;
     const sujeto = this.sesion.sujeto;
     this.marcandoTodasNotificaciones.set(true);
     this.avisoNotificaciones.set('');
@@ -777,6 +780,50 @@ export class TiendaPage implements OnInit, OnDestroy {
       await this.cargarNotificaciones(this.paginaNotificaciones().pagina);
     } catch (error) { this.errorNotificaciones(error); }
     finally { this.marcandoTodasNotificaciones.set(false); }
+  }
+
+  pedirEliminarNotificacion(id: string): void {
+    if (this.cargandoNotificaciones() || this.eliminandoNotificacion() || this.marcandoNotificacion() ||
+        this.marcandoTodasNotificaciones() || !this.notificaciones().some((item) => item.id_notificacion === id)) return;
+    this.confirmandoEliminarNotificacion.set(id);
+  }
+
+  cancelarEliminarNotificacion(): void {
+    if (!this.eliminandoNotificacion()) this.confirmandoEliminarNotificacion.set(null);
+  }
+
+  async eliminarNotificacion(id: string): Promise<void> {
+    if (this.confirmandoEliminarNotificacion() !== id || this.eliminandoNotificacion() || this.cargandoNotificaciones() ||
+        this.marcandoNotificacion() || this.marcandoTodasNotificaciones()) return;
+    const sujeto = this.sesion.sujeto;
+    const consulta = this.consultaNotificaciones;
+    this.eliminandoNotificacion.set(id);
+    this.avisoNotificaciones.set('');
+    try {
+      await this.notificacionesApi.eliminar(id);
+      if (sujeto !== this.sesion.sujeto || consulta !== this.consultaNotificaciones) return;
+      this.quitarNotificacion(id);
+    } catch (error) {
+      if (error instanceof NotificacionError && error.estado === 401 && error.codigo !== 'sesion_reemplazada' &&
+          consulta === this.consultaNotificaciones) this.errorNotificaciones(error);
+      else if (sujeto !== this.sesion.sujeto || consulta !== this.consultaNotificaciones) return;
+      else if (error instanceof NotificacionError && error.estado === 404) this.quitarNotificacion(id);
+      else if (error instanceof NotificacionError && error.codigo === 'sesion_reemplazada') this.errorNotificaciones(error);
+      else this.avisoNotificaciones.set(error instanceof NotificacionError && error.estado === 503
+        ? 'El servicio no está disponible. No se eliminó la notificación. Inténtelo de nuevo.'
+        : 'No se pudo eliminar la notificación. Compruebe la conexión e inténtelo de nuevo.');
+    } finally {
+      if (this.eliminandoNotificacion() === id) this.eliminandoNotificacion.set(null);
+    }
+  }
+
+  private quitarNotificacion(id: string): void {
+    const item = this.notificaciones().find((notificacion) => notificacion.id_notificacion === id);
+    if (!item) return;
+    this.notificaciones.update((lista) => lista.filter((notificacion) => notificacion.id_notificacion !== id));
+    this.paginaNotificaciones.update((pagina) => ({ ...pagina, total: Math.max(0, pagina.total - 1) }));
+    if (!item.leida) this.noLeidas.update((total) => Math.max(0, total - 1));
+    this.confirmandoEliminarNotificacion.set(null);
   }
 
   private errorNotificaciones(error: unknown): void {
@@ -816,6 +863,8 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.noLeidas.set(0);
     this.marcandoNotificacion.set(null);
     this.marcandoTodasNotificaciones.set(false);
+    this.confirmandoEliminarNotificacion.set(null);
+    this.eliminandoNotificacion.set(null);
   }
 
   estadoSoporteVisible(estado: string): string {

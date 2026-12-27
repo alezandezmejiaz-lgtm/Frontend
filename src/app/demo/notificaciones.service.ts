@@ -112,4 +112,12 @@ export class NotificacionesService {
     }
     return { actualizadas: datos.actualizadas };
   }
+
+  async eliminar(id: string): Promise<void> {
+    if (!/^[1-9]\d{0,18}$/.test(id)) throw new NotificacionError(400, 'entrada_invalida');
+    const datos = await this.solicitar(`notificaciones/${id}`, { method: 'DELETE' });
+    if (!objeto(datos) || datos['eliminada'] !== true) {
+      throw new NotificacionError(503, 'respuesta_invalida');
+    }
+  }
 }

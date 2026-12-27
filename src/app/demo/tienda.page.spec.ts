@@ -28,11 +28,11 @@ const cotizacion = {
 const pedido = { id_pedido: '1', codigo: 'PED-PRUEBA', estado: 'pendiente', total: '12.50', fecha_pedido: '2026-12-17T10:00:00.000Z' };
 
 describe('TiendaPage · retiro y efectivo', () => {
-  const sesion = { credencial: 'jwt-doble', sujeto: '1', cerrar: vi.fn().mockResolvedValue(undefined) };
+  const sesion = { credencial: 'jwt-doble', sujeto: '1' as string | null, cerrar: vi.fn().mockResolvedValue(undefined) };
   const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn(), cancelar: vi.fn(),
     datosBancarios: vi.fn(), registrarBancaMovil: vi.fn(), contactoNegocio: vi.fn(), informacionNegocio: vi.fn() };
   const direccionesApi = { listar: vi.fn(), guardar: vi.fn(), cobertura: vi.fn() };
-  const notificacionesApi = { listar: vi.fn(), marcarLeida: vi.fn(), marcarTodas: vi.fn() };
+  const notificacionesApi = { listar: vi.fn(), marcarLeida: vi.fn(), marcarTodas: vi.fn(), eliminar: vi.fn() };
   const catalogoApi = { listarCategorias: vi.fn(), listarProductos: vi.fn(), obtenerProducto: vi.fn() };
   const estadoPushDoble = signal<EstadoPush>('no_configurado');
   const pushApi = { estado: estadoPushDoble.asReadonly(), iniciar: vi.fn(), activar: vi.fn(), desactivar: vi.fn() };
@@ -84,6 +84,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     notificacionesApi.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 }, no_leidas: 0 });
     notificacionesApi.marcarLeida.mockReset().mockResolvedValue({ notificacion: { ...notificacion, leida: true }, idempotente: false });
     notificacionesApi.marcarTodas.mockReset().mockResolvedValue({ actualizadas: 1 });
+    notificacionesApi.eliminar.mockReset().mockResolvedValue(undefined);
     catalogoApi.listarCategorias.mockReset().mockResolvedValue([]);
     catalogoApi.listarProductos.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
     catalogoApi.obtenerProducto.mockReset().mockResolvedValue(productoPublico);
@@ -491,6 +492,88 @@ describe('TiendaPage · retiro y efectivo', () => {
     await pagina.marcarTodasNotificacionesLeidas();
     expect(notificacionesApi.marcarTodas).toHaveBeenCalledOnce();
     expect(notificacionesApi.listar).toHaveBeenCalledTimes(3);
+  });
+
+  it('pide confirmación en línea, permite cancelar y elimina solo tras confirmar actualizando el contador', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    notificacionesApi.listar.mockClear().mockResolvedValue({ datos: [notificacion, { ...notificacion, id_notificacion: '7', titulo: 'Aviso leído', leida: true }],
+      paginacion: { pagina: 1, limite: 20, total: 2 }, no_leidas: 1 });
+    pagina.verNotificaciones();
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    fixture.detectChanges();
+    const raiz = fixture.nativeElement as HTMLElement;
+    const boton = raiz.querySelector<HTMLButtonElement>('button[aria-label="Eliminar notificacion Pedido nuevo"]');
+    expect(boton?.textContent).toBe('Eliminar');
+    boton?.click();
+    fixture.detectChanges();
+    expect(raiz.textContent).toContain('¿Eliminar esta notificación?');
+    expect(notificacionesApi.eliminar).not.toHaveBeenCalled();
+    const cancelar = Array.from(raiz.querySelectorAll<HTMLButtonElement>('article.linea [role="group"] button'))
+      .find((elemento) => elemento.textContent === 'Cancelar');
+    cancelar?.click();
+    expect(pagina.confirmandoEliminarNotificacion()).toBeNull();
+    expect(pagina.notificaciones()).toHaveLength(2);
+    fixture.detectChanges();
+    raiz.querySelector<HTMLButtonElement>('button[aria-label="Eliminar notificacion Pedido nuevo"]')?.click();
+    fixture.detectChanges();
+    raiz.querySelector<HTMLButtonElement>('article.linea [role="group"] button[aria-label="Eliminar notificacion Pedido nuevo"]')?.click();
+    await vi.waitFor(() => expect(notificacionesApi.eliminar).toHaveBeenCalledExactlyOnceWith('6'));
+    fixture.detectChanges();
+    expect(notificacionesApi.eliminar).toHaveBeenCalledExactlyOnceWith('6');
+    expect(notificacionesApi.listar).toHaveBeenCalledOnce();
+    expect(pagina.notificaciones().map((item) => item.id_notificacion)).toEqual(['7']);
+    expect(pagina.noLeidas()).toBe(0);
+    expect(pagina.paginaNotificaciones().total).toBe(1);
+    expect(raiz.textContent).not.toContain('Pedido nuevo');
+  });
+
+  it('404 retira la notificación, mientras red y 503 la conservan para reintentar', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    notificacionesApi.listar.mockClear().mockResolvedValue({ datos: [notificacion], paginacion: { pagina: 1, limite: 20, total: 1 }, no_leidas: 1 });
+    pagina.verNotificaciones();
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    pagina.pedirEliminarNotificacion('6');
+    notificacionesApi.eliminar.mockRejectedValueOnce(new NotificacionError(0, 'sin_conexion'));
+    await pagina.eliminarNotificacion('6');
+    expect(pagina.notificaciones()).toEqual([notificacion]);
+    expect(pagina.noLeidas()).toBe(1);
+    expect(pagina.avisoNotificaciones()).toContain('No se pudo eliminar');
+    notificacionesApi.eliminar.mockRejectedValueOnce(new NotificacionError(503, 'no_disponible'));
+    await pagina.eliminarNotificacion('6');
+    expect(pagina.notificaciones()).toEqual([notificacion]);
+    expect(pagina.avisoNotificaciones()).toContain('no está disponible');
+    notificacionesApi.eliminar.mockRejectedValueOnce(new NotificacionError(404, 'no_encontrado'));
+    await pagina.eliminarNotificacion('6');
+    expect(pagina.notificaciones()).toEqual([]);
+    expect(pagina.noLeidas()).toBe(0);
+    expect(pagina.paginaNotificaciones().total).toBe(0);
+  });
+
+  it('401 al eliminar invalida la sesión por el servicio y limpia la bandeja', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    const navegar = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    notificacionesApi.listar.mockClear().mockResolvedValue({ datos: [notificacion], paginacion: { pagina: 1, limite: 20, total: 1 }, no_leidas: 1 });
+    pagina.verNotificaciones();
+    await vi.waitFor(() => expect(pagina.cargandoNotificaciones()).toBe(false));
+    pagina.pedirEliminarNotificacion('6');
+    notificacionesApi.eliminar.mockImplementationOnce(async () => {
+      sesion.sujeto = null;
+      throw new NotificacionError(401, 'sesion_no_valida');
+    });
+    await pagina.eliminarNotificacion('6');
+    expect(pagina.notificaciones()).toEqual([]);
+    expect(pagina.noLeidas()).toBe(0);
+    expect(pagina.confirmandoEliminarNotificacion()).toBeNull();
+    expect(navegar).toHaveBeenCalledWith('/acceso');
   });
 
   it('401 en la bandeja limpia el estado y envía a acceso; 503 ofrece reintentar', async () => {
