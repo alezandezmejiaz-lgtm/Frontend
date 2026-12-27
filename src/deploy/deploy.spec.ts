@@ -35,7 +35,7 @@ describe('plantillas de Cloudflare Pages', () => {
     expect(csp).toContain("script-src 'self' " + `'${hashScriptEnLineaGeneradoPorBuildAngular}'`);
     expect(csp).toContain(estiloEnLineaExigidoPorBuildAngularIonic);
     expect(csp).toContain("img-src 'self' data: blob: https://tile.openstreetmap.org");
-    expect(csp).toContain("connect-src 'self' __API_ORIGEN__;");
+    expect(csp).toContain("connect-src 'self' __API_ORIGEN__ __API_ORIGEN_WS__;");
     expect(csp?.match(/__API_ORIGEN__/g)).toHaveLength(1);
     expect(csp).not.toContain('unsafe-eval');
     expect(csp).not.toContain("script-src 'self' 'unsafe-inline'");

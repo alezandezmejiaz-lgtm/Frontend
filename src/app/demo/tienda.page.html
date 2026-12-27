@@ -449,6 +449,10 @@
           } @empty {
             <p>Todavía no hay mensajes con este asistente.</p>
           }
+          @for (m of conversacionVoz.mensajes(); track $index) {
+            <article class="linea"><strong>{{ m.origen === 'sistema' ? 'Mensaje del sistema' : 'Asistente de IA · ' + nombreAsistenteActivo() }}</strong><p>{{ m.texto }}</p></article>
+          }
+          @if (conversacionVoz.transcripcion()) { <p>Asistente de IA · {{ conversacionVoz.transcripcion() }}</p> }
         </div>
         @if (enviandoAsistente()) { <p role="status">Esperando la respuesta del asistente de IA…</p> }
         @if (avisoAsistente()) { <p role="alert">{{ avisoAsistente() }}</p> }
@@ -458,6 +462,20 @@
           <p>{{ mensajeAsistente().length }} / {{ limiteMensajeAsistente }}</p>
           <button type="submit" [disabled]="enviandoAsistente()">{{ enviandoAsistente() ? 'Enviando…' : 'Enviar' }}</button>
         </form>
+        @if (asistenteActivo() !== 'aac-003') {
+        <section class="conversacion-voz" aria-labelledby="titulo-conversacion-voz">
+          <h2 id="titulo-conversacion-voz">Conversación por voz en tiempo real</h2>
+          <p>La respuesta proviene de un asistente de IA. El micrófono se solicita solo al iniciar; también puede escribir su mensaje.</p>
+          <p [attr.role]="conversacionActiva() ? 'status' : null" aria-live="polite">Estado de voz: {{ conversacionVoz.estado() }}@if (conversacionActiva()) { · tiempo restante {{ tiempoConversacion() }} }</p>
+          @if (conversacionVoz.modoCaptura() === 'hilo principal') { <p role="status">Captura de audio en hilo principal: este dispositivo no admite AudioWorklet.</p> }
+          @if (conversacionVoz.aviso()) { <p role="alert">{{ conversacionVoz.aviso() }}</p> }
+          @if (!conversacionActiva()) {
+            <button type="button" class="boton-asistente" [disabled]="enviandoAsistente() || estadoVoz() !== 'inactivo'" (click)="iniciarConversacionVoz()">Iniciar conversación por voz</button>
+          } @else {
+            <button type="button" class="boton-asistente" [disabled]="conversacionVoz.estado() !== 'reproduciendo' && conversacionVoz.estado() !== 'procesando'" (click)="conversacionVoz.interrumpir()">Interrumpir</button>
+            <button type="button" class="enlace" (click)="finalizarConversacionVoz()">Finalizar conversación</button>
+          }
+        </section>
         <section aria-labelledby="titulo-voz-asistente">
           <h2 id="titulo-voz-asistente">Mensaje de voz</h2>
           @if (!vozDisponible()) {
@@ -488,6 +506,7 @@
           }
           @if (avisoVoz()) { <p role="alert">{{ avisoVoz() }}</p> }
         </section>
+        }
       </section>
     } @else {
       <section class="compra" [attr.aria-label]="cotizacion()?.modalidad_entrega === 'domicilio' ? 'Registro de pedido a domicilio' : 'Registro de pedido para retiro'">

@@ -14,5 +14,5 @@ if (!plantilla.includes('__API_ORIGEN__')) {
   console.error('La plantilla no contiene el marcador __API_ORIGEN__.');
   process.exit(1);
 }
-fs.writeFileSync(path.join(salida, '_headers'), plantilla.split('__API_ORIGEN__').join(origen));
+fs.writeFileSync(path.join(salida, '_headers'), plantilla.split('__API_ORIGEN_WS__').join(origen.replace(/^https:/, 'wss:')).split('__API_ORIGEN__').join(origen));
 console.log('Cabeceras generadas en ' + path.join(salida, '_headers'));

@@ -14,6 +14,7 @@ import { CatalogoPublicoService, CatalogoError, type Categoria, type ProductoPub
 import { SoporteService, SoporteError, type SolicitudSoporte, type DetalleSolicitud, type EstadoSoporte } from './soporte.service';
 import { ComprobanteCompresionService, type ModoPreparacion, type ResultadoPreparacion } from './comprobante-compresion.service';
 import { AsistentesService, AsistenteError, ASISTENTES_IDS, LIMITE_MENSAJE_ASISTENTE, MAXIMO_BYTES_AUDIO, MAXIMO_DURACION_VOZ_MS, grabacionVozDisponible, mensajeAsistenteValido, tipoGrabacionSoportado, type AsistenteId } from './asistentes.service';
+import { VozTiempoRealService } from './voz-tiempo-real.service';
 
 export const MENSAJE_EDAD_NO_VERIFICADA = 'Para comprar, su mayoría de edad debe ser verificada de forma presencial por personal autorizado de la licorería. Aún no consta esa verificación en su cuenta.';
 
@@ -50,6 +51,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly estadoPush = this.push.estado;
   private readonly soporteApi = inject(SoporteService);
   private readonly asistentesApi = inject(AsistentesService);
+  readonly conversacionVoz = inject(VozTiempoRealService);
   private readonly compresion = inject(ComprobanteCompresionService);
   private readonly injector = inject(Injector);
   private readonly botonCancelarCierre = viewChild<ElementRef<HTMLButtonElement>>('botonCancelarCierre');
@@ -174,6 +176,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly enviandoAsistente = computed(() => this.asistentesApi.enviando() !== null);
   readonly historialAsistente = computed(() => this.asistentesApi.historiales()[this.asistenteActivo()]);
   readonly nombreAsistenteActivo = computed(() => this.asistentesDisponibles.find((a) => a.id === this.asistenteActivo())?.nombre ?? '');
+  readonly conversacionActiva = computed(() => ['conectando', 'escuchando', 'procesando', 'reproduciendo'].includes(this.conversacionVoz.estado()));
+  readonly tiempoConversacion = computed(() => `${String(Math.floor(this.conversacionVoz.segundosRestantes() / 60)).padStart(2, '0')}:${String(this.conversacionVoz.segundosRestantes() % 60).padStart(2, '0')}`);
   readonly vozDisponible = signal(false);
   readonly estadoVoz = signal<'inactivo' | 'solicitando' | 'grabando' | 'grabado'>('inactivo');
   readonly segundosVoz = signal(0);
@@ -238,7 +242,7 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   constructor() {
     effect(() => {
-      if (this.vista() !== 'asistentes') untracked(() => this.liberarVoz());
+      if (this.vista() !== 'asistentes') untracked(() => { this.liberarVoz(); this.conversacionVoz.limpiar(); });
     });
   }
 
@@ -278,6 +282,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.consultaDetalleSoporte++;
     this.consultaAsistente++;
     this.liberarVoz();
+    this.conversacionVoz.limpiar();
     this.cancelarPreparacionComprobante();
     if (this.busquedaTimer) clearTimeout(this.busquedaTimer);
     if (this.previsualizacionComprobante()) URL.revokeObjectURL(this.previsualizacionComprobante()!);
@@ -949,6 +954,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   seleccionarAsistente(id: AsistenteId): void {
     if (!ASISTENTES_IDS.includes(id) || this.enviandoAsistente() || this.asistenteActivo() === id) return;
     this.liberarVoz();
+    this.conversacionVoz.limpiar();
     this.avisoVoz.set('');
     this.asistenteActivo.set(id);
     this.mensajeAsistente.set('');
@@ -956,7 +962,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   async iniciarGrabacionVoz(): Promise<void> {
-    if (this.estadoVoz() !== 'inactivo' || this.enviandoAsistente() || !this.vozDisponible()) return;
+    if (this.estadoVoz() !== 'inactivo' || this.enviandoAsistente() || this.conversacionActiva() || !this.vozDisponible() || this.asistenteActivo() === 'aac-003') return;
     const tipo = tipoGrabacionSoportado();
     if (tipo === null) {
       this.vozDisponible.set(false);
@@ -1073,7 +1079,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   async enviarVoz(): Promise<void> {
-    if (!this.confirmandoVoz() || this.enviandoAsistente()) return;
+    if (!this.confirmandoVoz() || this.enviandoAsistente() || this.asistenteActivo() === 'aac-003') return;
     const audio = this.grabacionVoz;
     const duracion = this.duracionVozMs();
     this.confirmandoVoz.set(false);
@@ -1117,6 +1123,16 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.estadoVoz.set('inactivo');
     this.segundosVoz.set(0);
     this.duracionVozMs.set(0);
+  }
+
+  async iniciarConversacionVoz(): Promise<void> {
+    if (this.asistenteActivo() === 'aac-003' || this.enviandoAsistente() || this.conversacionActiva() || this.estadoVoz() !== 'inactivo') return;
+    this.liberarVoz();
+    await this.conversacionVoz.iniciar(this.asistenteActivo());
+  }
+
+  finalizarConversacionVoz(): void {
+    void this.conversacionVoz.finalizar();
   }
 
   async enviarAsistente(): Promise<void> {
@@ -1185,6 +1201,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private reiniciarAsistentes(): void {
     this.consultaAsistente++;
     this.liberarVoz();
+    this.conversacionVoz.limpiar();
     this.avisoVoz.set('');
     this.asistentesApi.limpiar();
     this.asistenteActivo.set('aac-001');

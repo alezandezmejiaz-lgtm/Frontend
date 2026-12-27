@@ -46,3 +46,6 @@ button:disabled{cursor:not-allowed}
 [role="dialog"] p{background:#fff;color:#16253a;padding:12px;border-radius:8px}
 .marcador-imagen{display:flex;align-items:center;justify-content:center;height:120px;background:#eef1f5;color:#526175;border:1px dashed #778497;border-radius:8px;text-align:center;font-size:12px}
 .compra .marcador-imagen{height:180px;max-width:220px}
+.conversacion-voz{margin:24px 0;padding:16px;border:1px solid #7b1fa2;border-radius:8px;background:#f9f4fc}
+.conversacion-voz h2{color:#6a178e}
+.compra .boton-asistente{background:#7b1fa2;color:#fff}

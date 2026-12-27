@@ -713,6 +713,21 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(raiz.querySelector('label[for="asistente-mensaje"]')?.textContent).toContain('Seguimiento');
   });
 
+  it('Soporte ofrece únicamente texto; Catálogo y Seguimiento muestran conversación y mensaje de voz', async () => {
+    const { fixture, pagina, raiz, boton } = await abrirAsistentes();
+    expect(boton('Iniciar conversación por voz')).toBeDefined();
+    pagina.seleccionarAsistente('aac-002');
+    fixture.detectChanges();
+    expect(boton('Iniciar conversación por voz')).toBeDefined();
+    pagina.seleccionarAsistente('aac-003');
+    fixture.detectChanges();
+    expect(boton('Iniciar conversación por voz')).toBeUndefined();
+    expect(boton('Grabar mensaje de voz')).toBeUndefined();
+    expect(raiz.querySelector('#titulo-voz-asistente')).toBeNull();
+    expect(raiz.querySelector('#titulo-conversacion-voz')).toBeNull();
+    expect(raiz.querySelector('#asistente-mensaje')).not.toBeNull();
+  });
+
   it('envía el mensaje al asistente activo, muestra el historial y limpia el campo', async () => {
     const { fixture, pagina, raiz } = await abrirAsistentes();
     pagina.mensajeAsistente.set('  ¿Qué productos hay?  ');
