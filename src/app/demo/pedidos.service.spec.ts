@@ -129,6 +129,21 @@ describe('PedidosService · contrato Rev. 4', () => {
     expect(fetchDoble).toHaveBeenCalledTimes(7);
   });
 
+  it('informacionNegocio reutiliza GET público y conserva horarios sin completar campos no configurados', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ nombre_comercial: 'Licorería',
+      direccion: null, telefono: '0991234567', horarios: { zona: 'America/Guayaquil', dias: [
+        { dia: 0, abre: null, cierra: null }, { dia: 1, abre: '00:00', cierra: '24:00' }, { dia: 8, abre: '00:00', cierra: '24:00' },
+      ] },
+    }));
+    expect(await TestBed.inject(PedidosService).informacionNegocio()).toEqual({ direccion: null, telefono: '0991234567',
+      horarios: { zona: 'America/Guayaquil', dias: [
+        { dia: 0, abre: null, cierra: null }, { dia: 1, abre: '00:00', cierra: '24:00' },
+      ] },
+    });
+    expect(fetchDoble.mock.calls[0][0]).toBe('/api/negocio');
+    expect(fetchDoble.mock.calls[0][1]?.headers).toBeUndefined();
+  });
+
   it('E17 identifica pedido ya existente sin inventar un nuevo pedido', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ pedido_existente: pedido }));
     expect(await TestBed.inject(PedidosService).cotizar([{ id_producto: '12', cantidad: 2 }], c.token)).toEqual({ pedido_existente: pedido });

@@ -3,7 +3,7 @@ import { Router } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 import { SesionService } from '../acceso/sesion.service';
 import { EstadoCompra, type CompraGuardada } from './compra-estado';
-import { PedidosService, PedidoError, type ContactoNegocio, type Cotizacion, type DatosBancarios, type Pedido, type PedidoDetalle, type EstadoPedido, type ResultadoCotizacion } from './pedidos.service';
+import { PedidosService, PedidoError, type ContactoNegocio, type InformacionNegocio, type Cotizacion, type DatosBancarios, type Pedido, type PedidoDetalle, type EstadoPedido, type ResultadoCotizacion } from './pedidos.service';
 import { imagenBackendUrl } from './api-base';
 import { DireccionError, DireccionesService, LIMITE_DIRECCIONES, type Direccion } from '../cuenta/direcciones.service';
 import { DireccionRapidaComponent } from '../cuenta/direccion-rapida.component';
@@ -17,6 +17,20 @@ import { AsistentesService, AsistenteError, ASISTENTES_IDS, LIMITE_MENSAJE_ASIST
 import { VozTiempoRealService } from './voz-tiempo-real.service';
 
 export const MENSAJE_EDAD_NO_VERIFICADA = 'Para comprar, su mayoría de edad debe ser verificada de forma presencial por personal autorizado de la licorería. Aún no consta esa verificación en su cuenta.';
+
+const preguntasAyuda = [
+  { pregunta: '¿Cuál es el horario de atención?', respuesta: 'Consulte los horarios publicados en Contacto y ubicación. Los domingos el negocio está cerrado.' },
+  { pregunta: '¿Qué formas de pago se aceptan?', respuesta: 'Efectivo o banca móvil por transferencia. No se aceptan abonos.' },
+  { pregunta: '¿La carga del comprobante confirma mi pago?', respuesta: 'No. El comprobante de transferencia está sujeto a verificación administrativa; cargarlo no confirma el pago.' },
+  { pregunta: '¿Dónde se hacen entregas a domicilio?', respuesta: 'Solo dentro del cantón Junín. La entrega a domicilio tiene un costo fijo de USD 5.00; el Backend valida la cobertura.' },
+  { pregunta: '¿Puedo retirar mi pedido en el local?', respuesta: 'Sí, puede elegir retiro en el establecimiento al confirmar su pedido.' },
+  { pregunta: '¿Se verifica la mayoría de edad al recibir?', respuesta: 'La venta es solo para mayores de 18 años. Se comprueba el documento y la identidad del receptor presencialmente y al entregar; sin verificación no se entrega.' },
+  { pregunta: '¿Cómo cancelo o sigo un pedido?', respuesta: 'Consulte el estado de sus pedidos en Seguimiento. Si la opción de cancelación está disponible para el pedido, solicítela allí; el Backend confirma si procede.' },
+  { pregunta: '¿Cómo contacto al negocio?', respuesta: 'Consulte el teléfono y la dirección en Contacto y ubicación, o envíe una solicitud de soporte en esta vista. WhatsApp solo se ofrece si hay un número configurado.' },
+  { pregunta: '¿Qué hacen los asistentes de IA con mis consultas?', respuesta: 'Los asistentes ayudan con catálogo, pedidos propios y soporte mediante el Backend. Hay texto y, cuando están disponibles y se concede permiso, voz grabada y voz en tiempo real; no se guardan grabaciones ni conversaciones. Sus respuestas no sustituyen estas políticas.' },
+];
+
+const normalizarAyuda = (texto: string): string => texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 interface Producto {
   id: number;
@@ -147,6 +161,26 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly marcandoNotificacion = signal<string | null>(null);
   readonly marcandoTodasNotificaciones = signal(false);
   readonly vistaAyuda = signal<'lista' | 'nueva' | 'detalle'>('lista');
+  readonly informacionAyuda = signal<InformacionNegocio | null>(null);
+  readonly cargandoInformacionAyuda = signal(false);
+  readonly avisoInformacionAyuda = signal('');
+  readonly telefonoWhatsapp = computed(() => {
+    const telefono = this.informacionAyuda()?.telefono;
+    if (!telefono) return null;
+    const digitos = telefono.replace(/\D/g, '');
+    const internacional = /^0\d{9}$/.test(digitos) ? `593${digitos.slice(1)}` : digitos;
+    return /^[1-9]\d{7,14}$/.test(internacional) ? `https://wa.me/${internacional}` : null;
+  });
+  readonly diasAyuda = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+  readonly horariosAyuda = computed(() => this.informacionAyuda()?.horarios?.dias.slice().sort((a, b) => (a.dia + 6) % 7 - (b.dia + 6) % 7) ?? []);
+  readonly preguntasAyuda = preguntasAyuda;
+  readonly busquedaAyuda = signal('');
+  readonly preguntaAbierta = signal<number | null>(null);
+  readonly preguntasFiltradas = computed(() => {
+    const palabras = normalizarAyuda(this.busquedaAyuda().trim()).split(/\s+/).filter(Boolean);
+    return this.preguntasAyuda.map((item, indice) => ({ ...item, indice }))
+      .filter((item) => palabras.every((palabra) => normalizarAyuda(`${item.pregunta} ${item.respuesta}`).includes(palabra)));
+  });
   readonly solicitudesSoporte = signal<SolicitudSoporte[]>([]);
   readonly paginaSoporte = signal({ pagina: 1, limite: 20, total: 0 });
   readonly filtroSoporte = signal<EstadoSoporte | ''>('');
@@ -216,6 +250,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private consultaNotificaciones = 0;
   private consultaDetalleProducto = 0;
   private consultaSoporte = 0;
+  private consultaInformacionAyuda = 0;
   private consultaDetalleSoporte = 0;
   private consultaAsistente = 0;
   private consultaComprobante = 0;
@@ -279,6 +314,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.consultaNotificaciones++;
     this.consultaDetalleProducto++;
     this.consultaSoporte++;
+    this.consultaInformacionAyuda++;
     this.consultaDetalleSoporte++;
     this.consultaAsistente++;
     this.liberarVoz();
@@ -787,7 +823,30 @@ export class TiendaPage implements OnInit, OnDestroy {
     if (this.procesando() || this.confirmarCierre()) return;
     this.vista.set('ayuda');
     this.vistaAyuda.set('lista');
+    void this.cargarInformacionAyuda();
     void this.cargarSoporte(1);
+  }
+
+  async cargarInformacionAyuda(): Promise<void> {
+    const actual = ++this.consultaInformacionAyuda;
+    this.cargandoInformacionAyuda.set(true);
+    this.avisoInformacionAyuda.set('');
+    try {
+      const informacion = await this.pedidos.informacionNegocio();
+      if (actual !== this.consultaInformacionAyuda) return;
+      this.informacionAyuda.set(informacion);
+      if (!informacion) this.avisoInformacionAyuda.set('No se pudo consultar la información del negocio. Inténtelo de nuevo.');
+    } catch {
+      if (actual !== this.consultaInformacionAyuda) return;
+      this.informacionAyuda.set(null);
+      this.avisoInformacionAyuda.set('No se pudo consultar la información del negocio. Inténtelo de nuevo.');
+    } finally {
+      if (actual === this.consultaInformacionAyuda) this.cargandoInformacionAyuda.set(false);
+    }
+  }
+
+  alternarPreguntaAyuda(indice: number): void {
+    this.preguntaAbierta.update((abierta) => abierta === indice ? null : indice);
   }
 
   filtrarSoporte(estado: EstadoSoporte | ''): void {
@@ -924,6 +983,12 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   private reiniciarSoporte(): void {
     this.consultaSoporte++;
+    this.consultaInformacionAyuda++;
+    this.informacionAyuda.set(null);
+    this.cargandoInformacionAyuda.set(false);
+    this.avisoInformacionAyuda.set('');
+    this.busquedaAyuda.set('');
+    this.preguntaAbierta.set(null);
     this.consultaDetalleSoporte++;
     this.vistaAyuda.set('lista');
     this.solicitudesSoporte.set([]);

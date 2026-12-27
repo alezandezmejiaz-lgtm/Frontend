@@ -30,7 +30,7 @@ const pedido = { id_pedido: '1', codigo: 'PED-PRUEBA', estado: 'pendiente', tota
 describe('TiendaPage · retiro y efectivo', () => {
   const sesion = { credencial: 'jwt-doble', sujeto: '1', cerrar: vi.fn().mockResolvedValue(undefined) };
   const servicio = { cotizar: vi.fn(), registrar: vi.fn(), listar: vi.fn(), detalle: vi.fn(), cancelar: vi.fn(),
-    datosBancarios: vi.fn(), registrarBancaMovil: vi.fn(), contactoNegocio: vi.fn() };
+    datosBancarios: vi.fn(), registrarBancaMovil: vi.fn(), contactoNegocio: vi.fn(), informacionNegocio: vi.fn() };
   const direccionesApi = { listar: vi.fn(), guardar: vi.fn(), cobertura: vi.fn() };
   const notificacionesApi = { listar: vi.fn(), marcarLeida: vi.fn(), marcarTodas: vi.fn() };
   const catalogoApi = { listarCategorias: vi.fn(), listarProductos: vi.fn(), obtenerProducto: vi.fn() };
@@ -74,6 +74,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     servicio.listar.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
     servicio.detalle.mockReset().mockResolvedValue({ ...pedido, pago: { metodo: 'efectivo', estado: 'pendiente', monto: '12.50' } });
     servicio.contactoNegocio.mockReset().mockResolvedValue({ direccion: null, telefono: null });
+    servicio.informacionNegocio.mockReset().mockResolvedValue({ direccion: null, telefono: null, horarios: null });
     servicio.cancelar.mockReset().mockResolvedValue({ pedido: { ...pedido, estado: 'cancelado' }, idempotente: false });
     servicio.datosBancarios.mockReset().mockResolvedValue({ banco: 'Banco Ficticio', titular: 'Beneficiario Ficticio', tipo_cuenta: null, numero_cuenta: '1234567890' });
     servicio.registrarBancaMovil.mockReset().mockResolvedValue({ pedido: { ...pedido, pago: { metodo: 'banca_movil', estado: 'en_verificacion', monto: '12.50' } }, idempotente: false });
@@ -711,6 +712,82 @@ describe('TiendaPage · retiro y efectivo', () => {
     fixture.detectChanges();
     expect(pagina.asistenteActivo()).toBe('aac-002');
     expect(raiz.querySelector('label[for="asistente-mensaje"]')?.textContent).toContain('Seguimiento');
+  });
+
+  async function ayudaInformativa() {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.comprobandoReciente()).toBe(false));
+    pagina.verAyuda();
+    await vi.waitFor(() => expect(pagina.cargandoInformacionAyuda()).toBe(false));
+    fixture.detectChanges();
+    return { fixture, pagina, raiz: fixture.nativeElement as HTMLElement };
+  }
+
+  it('Ayuda muestra contacto del API, domingo cerrado y enlace de WhatsApp ecuatoriano sin transmitir datos de la cuenta', async () => {
+    servicio.informacionNegocio.mockResolvedValue({ direccion: 'Calle Central, Junín', telefono: '0991234567',
+      horarios: { zona: 'America/Guayaquil', dias: [
+        { dia: 0, abre: null, cierra: null }, { dia: 1, abre: '00:00', cierra: '24:00' },
+      ] } });
+    const { raiz } = await ayudaInformativa();
+    expect(servicio.informacionNegocio).toHaveBeenCalledOnce();
+    expect(raiz.textContent).toContain('Calle Central, Junín');
+    expect(raiz.textContent).toContain('0991234567');
+    expect(raiz.textContent).toContain('America/Guayaquil');
+    expect(raiz.querySelector('.ayuda-horarios')?.textContent).toContain('DomingoCerrado');
+    expect(raiz.querySelector('.ayuda-horarios')?.textContent).toContain('Lunes00:00 a 24:00');
+    const enlace = raiz.querySelector('.ayuda-whatsapp') as HTMLAnchorElement;
+    expect(enlace.getAttribute('href')).toBe('https://wa.me/593991234567');
+    expect(enlace.getAttribute('target')).toBe('_blank');
+    expect(enlace.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(raiz.textContent).toContain('No se envían datos de su cuenta');
+  });
+
+  it('Ayuda no inventa teléfono, dirección, correo ni WhatsApp cuando no están configurados', async () => {
+    const { raiz } = await ayudaInformativa();
+    expect(raiz.textContent?.match(/No configurado por el negocio todavía/g)?.length).toBe(3);
+    expect(raiz.querySelector('.ayuda-whatsapp')).toBeNull();
+    expect(raiz.querySelector('.ayuda-contacto')?.textContent).not.toMatch(/correo/i);
+    expect(raiz.textContent).toContain('No hay horarios publicados todavía');
+  });
+
+  it('Ayuda muestra políticas aprobadas y 9 preguntas con acordeón controlable por teclado', async () => {
+    const { fixture, raiz, pagina } = await ayudaInformativa();
+    expect(raiz.querySelectorAll('.ayuda-politicas li')).toHaveLength(5);
+    expect(raiz.textContent).toContain('USD 5.00');
+    expect(raiz.textContent).toContain('no confirma el pago');
+    expect(raiz.textContent).toContain('mayores de 18 años');
+    expect(raiz.textContent).toContain('no se entrega');
+    expect(raiz.querySelectorAll('.ayuda-acordeon')).toHaveLength(9);
+    expect(raiz.textContent).toContain('no sustituyen estas políticas');
+    const boton = raiz.querySelector('.ayuda-acordeon') as HTMLButtonElement;
+    expect(boton.getAttribute('aria-expanded')).toBe('false');
+    const respuesta = raiz.querySelector(`#${boton.getAttribute('aria-controls')}`) as HTMLElement;
+    expect(respuesta.hidden).toBe(true);
+    boton.click();
+    fixture.detectChanges();
+    expect(pagina.preguntaAbierta()).toBe(0);
+    expect(boton.getAttribute('aria-expanded')).toBe('true');
+    expect(respuesta.hidden).toBe(false);
+    boton.click();
+    fixture.detectChanges();
+    expect(boton.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('el buscador de preguntas ignora tildes y mayúsculas e informa cuando no hay resultados', async () => {
+    const { fixture, raiz } = await ayudaInformativa();
+    const buscar = raiz.querySelector('#buscar-preguntas-ayuda') as HTMLInputElement;
+    buscar.value = 'MAYORIA EDAD';
+    buscar.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(raiz.querySelectorAll('.ayuda-acordeon')).toHaveLength(1);
+    expect(raiz.textContent).toContain('¿Se verifica la mayoría de edad al recibir?');
+    buscar.value = 'sincoincidencia';
+    buscar.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(raiz.querySelectorAll('.ayuda-acordeon')).toHaveLength(0);
+    expect(raiz.textContent).toContain('No se encontraron preguntas frecuentes');
   });
 
   it('Soporte ofrece únicamente texto; Catálogo y Seguimiento muestran conversación y mensaje de voz', async () => {

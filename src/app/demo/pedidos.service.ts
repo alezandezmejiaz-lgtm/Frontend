@@ -50,6 +50,9 @@ export type EstadoPedido = 'pendiente' | 'confirmado' | 'en_preparacion' | 'prep
 export interface FiltrosPedidos { estado?: EstadoPedido; desde?: string; hasta?: string; pagina?: number; }
 export interface DatosBancarios { banco: string; titular: string; tipo_cuenta: string | null; numero_cuenta: string; }
 export interface ContactoNegocio { direccion: string | null; telefono: string | null; }
+export interface InformacionNegocio extends ContactoNegocio {
+  horarios: { zona: string; dias: { dia: number; abre: string | null; cierra: string | null }[] } | null;
+}
 export interface PedidoExistente { id_pedido: string; codigo: string; estado: string; total: string; fecha_pedido: string; }
 export type ResultadoCotizacion = { cotizacion: Cotizacion } | { pedido_existente: PedidoExistente };
 
@@ -172,16 +175,29 @@ export class PedidosService {
   }
 
   async contactoNegocio(): Promise<ContactoNegocio> {
-    const vacio: ContactoNegocio = { direccion: null, telefono: null };
+    const datos = await this.informacionNegocio();
+    return { direccion: datos?.direccion ?? null, telefono: datos?.telefono ?? null };
+  }
+
+  async informacionNegocio(): Promise<InformacionNegocio | null> {
     try {
       const respuesta = await fetch(apiUrl('/negocio'), { signal: AbortSignal.timeout(8000), cache: 'no-store' });
-      if (!respuesta.ok) return vacio;
+      if (!respuesta.ok) return null;
       const datos: unknown = await respuesta.json();
-      if (!objeto(datos)) return vacio;
+      if (!objeto(datos)) return null;
       const texto = (valor: unknown): string | null =>
         typeof valor === 'string' && valor.trim() !== '' && [...valor].length <= 200 && !/[\p{Cc}]/u.test(valor) ? valor.trim() : null;
-      return { direccion: texto(datos['direccion']), telefono: texto(datos['telefono']) };
-    } catch { return vacio; }
+      const horarios = objeto(datos['horarios']) ? datos['horarios'] : null;
+      const dias = horarios && Array.isArray(horarios['dias']) ? horarios['dias'] : null;
+      return {
+        direccion: texto(datos['direccion']), telefono: texto(datos['telefono']),
+        horarios: horarios && typeof horarios['zona'] === 'string' && dias ? {
+          zona: horarios['zona'],
+          dias: dias.filter((d): d is RespuestaApi => objeto(d) && Number.isInteger(d['dia']) && Number(d['dia']) >= 0 && Number(d['dia']) <= 6)
+            .map((d) => ({ dia: Number(d['dia']), abre: texto(d['abre']), cierra: texto(d['cierra']) })),
+        } : null,
+      };
+    } catch { return null; }
   }
 
   async registrarBancaMovil(cotizacion: Cotizacion, observaciones: string, referencia: string, comprobante: File): Promise<ResultadoPedido> {

@@ -330,8 +330,64 @@
     } @else if (vista() === 'ayuda') {
       <section class="compra" aria-labelledby="titulo-ayuda">
         <h1 id="titulo-ayuda">Ayuda y soporte</h1>
+        <div class="ayuda-contenido">
+          <section aria-labelledby="titulo-contacto-ayuda">
+            <h2 id="titulo-contacto-ayuda">Contacto y ubicación</h2>
+            @if (cargandoInformacionAyuda()) { <p role="status">Consultando los datos del negocio…</p> }
+            @if (avisoInformacionAyuda()) {
+              <p role="alert">{{ avisoInformacionAyuda() }}</p>
+              <button type="button" class="enlace" (click)="cargarInformacionAyuda()">Reintentar consulta</button>
+            }
+            @if (informacionAyuda(); as negocio) {
+              <dl class="ayuda-contacto">
+                <dt>Teléfono</dt><dd>{{ negocio.telefono || 'No configurado por el negocio todavía' }}</dd>
+                <dt>Dirección del local</dt><dd>{{ negocio.direccion || 'No configurado por el negocio todavía' }}</dd>
+              </dl>
+              @if (telefonoWhatsapp(); as enlace) {
+                <a class="ayuda-whatsapp" [href]="enlace" target="_blank" rel="noopener noreferrer">Abrir WhatsApp</a>
+                <p>Se abre una aplicación externa. No se envían datos de su cuenta.</p>
+              } @else {
+                <p>{{ negocio.telefono ? 'No hay un número válido para abrir WhatsApp.' : 'No configurado por el negocio todavía' }}</p>
+              }
+              <h3>Horarios de atención</h3>
+              @if (negocio.horarios; as horarios) {
+                <p>Zona horaria: {{ horarios.zona }}</p>
+                @if (horariosAyuda().length) {
+                  <dl class="ayuda-horarios">
+                    @for (dia of horariosAyuda(); track dia.dia) {
+                      <dt>{{ diasAyuda[dia.dia] }}</dt><dd>{{ dia.dia === 0 || !dia.abre || !dia.cierra ? 'Cerrado' : dia.abre + ' a ' + dia.cierra }}</dd>
+                    }
+                  </dl>
+                } @else { <p>No hay horarios publicados todavía.</p> }
+              } @else { <p>No hay horarios publicados todavía.</p> }
+            }
+          </section>
+          <section aria-labelledby="titulo-politicas-ayuda">
+            <h2 id="titulo-politicas-ayuda">Políticas</h2>
+            <ul class="ayuda-politicas">
+              <li><strong>Pedidos:</strong> retiro en el local o entrega a domicilio solo dentro del cantón Junín; domicilio con costo fijo de USD 5.00. La cobertura se valida en el Backend.</li>
+              <li><strong>Pagos:</strong> efectivo o banca móvil por transferencia, con comprobante sujeto a verificación administrativa. No se aceptan abonos; cargar el comprobante no confirma el pago.</li>
+              <li><strong>Edad:</strong> venta solo a mayores de 18 años. La identidad y la edad se verifican presencialmente y al entregar.</li>
+              <li><strong>Entrega:</strong> se comprueba el documento y la identidad del receptor; si no se verifica, no se entrega.</li>
+              <li><strong>Horario:</strong> según el horario publicado en Contacto y ubicación.</li>
+            </ul>
+          </section>
+          <section aria-labelledby="titulo-preguntas-ayuda">
+            <h2 id="titulo-preguntas-ayuda">Preguntas frecuentes</h2>
+            <label for="buscar-preguntas-ayuda">Buscar por palabras clave</label>
+            <input id="buscar-preguntas-ayuda" type="search" autocomplete="off" [value]="busquedaAyuda()" (input)="busquedaAyuda.set($any($event.target).value)" />
+            <p class="ayuda-nota">Las respuestas de los asistentes de IA no sustituyen estas políticas.</p>
+            @for (item of preguntasFiltradas(); track item.indice) {
+              <div class="ayuda-pregunta">
+                <h3><button type="button" class="ayuda-acordeon" [attr.aria-expanded]="preguntaAbierta() === item.indice" [attr.aria-controls]="'respuesta-ayuda-' + item.indice" (click)="alternarPreguntaAyuda(item.indice)">{{ item.pregunta }}</button></h3>
+                <p [id]="'respuesta-ayuda-' + item.indice" [hidden]="preguntaAbierta() !== item.indice">{{ item.respuesta }}</p>
+              </div>
+            } @empty { <p role="status">No se encontraron preguntas frecuentes. Pruebe con otras palabras.</p> }
+          </section>
+        </div>
         @switch (vistaAyuda()) {
           @case ('lista') {
+            <h2>Mis solicitudes de soporte</h2>
             <button type="button" (click)="abrirNuevaSolicitud()">Nueva solicitud</button>
             <nav aria-label="Filtro de solicitudes">
               <button type="button" class="chip" [class.activa]="filtroSoporte() === ''" [attr.aria-pressed]="filtroSoporte() === ''" [disabled]="cargandoSoporte()" (click)="filtrarSoporte('')">Todas</button>

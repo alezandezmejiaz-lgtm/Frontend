@@ -35,3 +35,23 @@
 /* @import "@ionic/angular/css/palettes/dark.always.css"; */
 /* @import "@ionic/angular/css/palettes/dark.class.css"; */
 @import '@ionic/angular/css/palettes/dark.system.css';
+
+app-tienda .ayuda-contenido{display:grid;gap:28px;margin:20px 0 32px}
+app-tienda .ayuda-contenido>section{border-top:1px solid #dce3eb;padding-top:20px}
+app-tienda .ayuda-contenido h2{font-size:1.3rem;color:#1565c0;margin:0 0 12px}
+app-tienda .ayuda-contenido h3{font-size:1rem;margin:20px 0 8px}
+app-tienda .ayuda-contacto,app-tienda .ayuda-horarios{display:grid;grid-template-columns:minmax(115px,180px) minmax(0,1fr);gap:8px 16px;max-width:620px;margin:16px 0}
+app-tienda .ayuda-contacto dd,app-tienda .ayuda-horarios dd{margin:0;overflow-wrap:anywhere}
+app-tienda .ayuda-contacto dt,app-tienda .ayuda-horarios dt{font-weight:700}
+app-tienda .ayuda-politicas{max-width:70ch;padding-left:24px;line-height:1.5}
+app-tienda .ayuda-politicas li+li{margin-top:12px}
+app-tienda .ayuda-whatsapp{display:inline-block;padding:12px 18px;border-radius:6px;background:#1565c0;color:#fff;font-weight:700;text-decoration:underline;text-underline-offset:3px}
+app-tienda .ayuda-contenido input[type="search"]{display:block;width:100%;max-width:620px;font:inherit;caret-color:#1565c0}
+app-tienda .ayuda-contenido input[type="search"]:focus-visible{outline:3px solid #1565c0;outline-offset:3px}
+app-tienda .ayuda-nota{color:#522075}
+app-tienda .ayuda-pregunta{border-bottom:1px solid #dce3eb;max-width:70ch}
+app-tienda .ayuda-pregunta h3{margin:0}
+app-tienda .compra .ayuda-acordeon{display:block;width:100%;margin:0;padding:12px 4px;text-align:left;color:#1565c0;background:transparent;border-radius:0;font:inherit;font-weight:700}
+app-tienda .ayuda-pregunta p{margin:0 0 16px;line-height:1.5}
+app-tienda .ayuda-pregunta p[hidden]{display:none}
+@media(max-width:480px){app-tienda .ayuda-contacto,app-tienda .ayuda-horarios{grid-template-columns:1fr;gap:4px}app-tienda .ayuda-contacto dd,app-tienda .ayuda-horarios dd{margin-bottom:12px}}
