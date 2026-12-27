@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { SesionService } from '../acceso/sesion.service';
 import {
-  ProveedorPushAndroid, PushBeamsService, PUSH_ANDROID_HTTP, PUSH_ANDROID_PLATAFORMA, PUSH_ANDROID_PLUGIN, PUSH_BEAMS_COMPATIBLE, PUSH_BEAMS_INSTANCE_ID,
+  ProveedorPushAndroid, PushBeamsService, PUSH_ANDROID_HTTP, PUSH_ANDROID_PLATAFORMA, PUSH_ANDROID_PLUGIN, PUSH_BEAMS_COMPATIBLE, PUSH_BEAMS_ESPERAR, PUSH_BEAMS_INSTANCE_ID,
   PUSH_BEAMS_NATIVO, PUSH_BEAMS_SDK, usuarioDeToken, type ClienteHttpPush, type ClientePush, type PluginPushAndroid, type SdkPush,
 } from './push-beams.service';
 
@@ -43,6 +43,7 @@ describe('PushBeamsService · avisos del dispositivo', () => {
     },
   };
   const cargarSdk = vi.fn(() => Promise.resolve(sdk));
+  const esperar = vi.fn<(milisegundos: number) => Promise<void>>().mockResolvedValue(undefined);
   let permiso = 'default';
   const oyentes = new Map<string, (dato: unknown) => void>();
   const plugin = {
@@ -69,6 +70,7 @@ describe('PushBeamsService · avisos del dispositivo', () => {
         { provide: PUSH_ANDROID_PLUGIN, useValue: cargarPlugin },
         { provide: PUSH_ANDROID_HTTP, useValue: http },
         { provide: PUSH_BEAMS_SDK, useValue: cargarSdk },
+        { provide: PUSH_BEAMS_ESPERAR, useValue: esperar },
         { provide: PUSH_BEAMS_COMPATIBLE, useValue: () => opciones.compatible ?? true },
       ],
     });
@@ -84,6 +86,7 @@ describe('PushBeamsService · avisos del dispositivo', () => {
     sesion.invalidarSiVigente.mockClear().mockReturnValue(true);
     constructor.mockClear();
     cargarSdk.mockClear();
+    esperar.mockReset().mockResolvedValue(undefined);
     cliente.start.mockReset().mockResolvedValue(undefined);
     cliente.setUserId.mockReset().mockResolvedValue(undefined);
     cliente.stop.mockReset().mockResolvedValue(undefined);
@@ -570,6 +573,7 @@ describe('PushBeamsService · avisos del dispositivo', () => {
     expect(servicio.estado()).toBe('pendiente_servidor');
     expect(cliente.start).not.toHaveBeenCalled();
     expect(cliente.setUserId).not.toHaveBeenCalled();
+    expect(esperar).not.toHaveBeenCalled();
   });
 
   it('un permiso bloqueado por el navegador no llama a la red ni al SDK', async () => {
@@ -580,6 +584,7 @@ describe('PushBeamsService · avisos del dispositivo', () => {
     expect(servicio.estado()).toBe('bloqueado');
     expect(fetchDoble).not.toHaveBeenCalled();
     expect(cliente.start).not.toHaveBeenCalled();
+    expect(esperar).not.toHaveBeenCalled();
   });
 
   it('si el usuario rechaza el permiso durante la activación queda bloqueado sin fijar usuario', async () => {
@@ -589,15 +594,124 @@ describe('PushBeamsService · avisos del dispositivo', () => {
     await servicio.activar();
     expect(servicio.estado()).toBe('bloqueado');
     expect(cliente.setUserId).not.toHaveBeenCalled();
+    expect(esperar).not.toHaveBeenCalled();
+  });
+
+  it('reintenta start tras un fallo del SDK, detiene entre tentativas y conserva activando hasta lograr el segundo intento', async () => {
+    const peticiones = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => simular({ token: tokenBeams() }));
+    const consola = vi.spyOn(console, 'log');
+    const advertencias = vi.spyOn(console, 'warn');
+    const errores = vi.spyOn(console, 'error');
+    cliente.start.mockRejectedValueOnce(new Error(`suscripcion ${tokenBeams()}`));
+    const servicio = configurar();
+    const estados: string[] = [];
+    esperar.mockImplementation(async () => { estados.push(servicio.estado()); });
+    await servicio.activar();
+    expect(esperar.mock.calls).toEqual([[2000]]);
+    expect(estados).toEqual(['activando']);
+    expect(cliente.start).toHaveBeenCalledTimes(2);
+    expect(cliente.setUserId).toHaveBeenCalledOnce();
+    expect(cliente.stop).not.toHaveBeenCalled();
+    expect(peticiones).toHaveBeenCalledTimes(2);
+    expect(servicio.estado()).toBe('activo');
+    expect(JSON.stringify([consola.mock.calls, advertencias.mock.calls, errores.mock.calls])).not.toContain(tokenBeams());
+  });
+
+  it('si setUserId falla dos veces se detiene antes de reintentar todo el registro y acierta al tercero', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => simular({ token: tokenBeams() }));
+    cliente.setUserId.mockRejectedValueOnce(new Error('carrera')).mockRejectedValueOnce(new Error('carrera'));
+    const servicio = configurar();
+    const estados: string[] = [];
+    esperar.mockImplementation(async () => { estados.push(servicio.estado()); });
+    await servicio.activar();
+    expect(estados).toEqual(['activando', 'activando']);
+    expect(cliente.start).toHaveBeenCalledTimes(3);
+    expect(cliente.setUserId).toHaveBeenCalledTimes(3);
+    expect(cliente.stop).toHaveBeenCalledTimes(2);
+    expect(cliente.stop.mock.invocationCallOrder[0]).toBeLessThan(cliente.start.mock.invocationCallOrder[1]);
+    expect(cliente.stop.mock.invocationCallOrder[1]).toBeLessThan(cliente.start.mock.invocationCallOrder[2]);
+    expect(esperar.mock.calls).toEqual([[2000], [4000]]);
+    expect(servicio.estado()).toBe('activo');
+  });
+
+  it('agota tres intentos y solo entonces pasa a error aunque falle stop', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => simular({ token: tokenBeams() }));
+    cliente.setUserId.mockRejectedValue(new Error('carrera'));
+    cliente.stop.mockRejectedValue(new Error('sin_red'));
+    const servicio = configurar();
+    const estados: string[] = [];
+    esperar.mockImplementation(async () => { estados.push(servicio.estado()); });
+    await servicio.activar();
+    expect(estados).toEqual(['activando', 'activando']);
+    expect(servicio.estado()).toBe('error');
+    expect(cliente.start).toHaveBeenCalledTimes(3);
+    expect(cliente.stop).toHaveBeenCalledTimes(3);
+    expect(esperar.mock.calls).toEqual([[2000], [4000]]);
+  });
+
+  it('si se deniega el permiso durante un reintento no vuelve a registrar', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ token: tokenBeams() }));
+    cliente.start.mockRejectedValueOnce(new Error('carrera'));
+    const servicio = configurar();
+    esperar.mockImplementation(async () => { permiso = 'denied'; });
+    await servicio.activar();
+    expect(servicio.estado()).toBe('bloqueado');
+    expect(cliente.start).toHaveBeenCalledOnce();
+    expect(esperar.mock.calls).toEqual([[2000]]);
+  });
+
+  it.each([[503, 'push_no_configurado', 'pendiente_servidor'], [401, 'sesion_no_valida', 'error'], [403, 'sin_permiso', 'error']] as const)('si el Backend deniega el token al SDK con %i no vuelve a registrar', async (estado, codigo, esperado) => {
+    const peticiones = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(simular({ token: tokenBeams() })).mockResolvedValueOnce(simular({ error: codigo }, estado));
+    cliente.setUserId.mockImplementationOnce(async (id: string, proveedor: { fetchToken(id: string): Promise<{ token: string }> }) => {
+      await proveedor.fetchToken(id);
+      await proveedor.fetchToken(id);
+    });
+    const servicio = configurar();
+    await servicio.activar();
+    expect(servicio.estado()).toBe(esperado);
+    expect(cliente.start).toHaveBeenCalledOnce();
+    expect(cliente.stop).toHaveBeenCalledOnce();
+    expect(peticiones).toHaveBeenCalledTimes(2);
+    expect(esperar).not.toHaveBeenCalled();
+  });
+
+  it('un 503 del Backend tras el primer fallo del SDK corta los siguientes intentos', async () => {
+    const peticiones = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(simular({ token: tokenBeams() }))
+      .mockResolvedValueOnce(simular({ error: 'push_no_configurado' }, 503));
+    cliente.start.mockRejectedValueOnce(new Error('carrera'));
+    const servicio = configurar();
+    await servicio.activar();
+    expect(servicio.estado()).toBe('pendiente_servidor');
+    expect(cliente.start).toHaveBeenCalledOnce();
+    expect(peticiones).toHaveBeenCalledTimes(2);
+    expect(esperar.mock.calls).toEqual([[2000]]);
+  });
+
+  it('al desactivar mientras espera no reintenta con la sesión anterior', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ token: tokenBeams() }));
+    cliente.setUserId.mockRejectedValueOnce(new Error('carrera'));
+    let continuar: (() => void) | undefined;
+    esperar.mockImplementation(() => new Promise<void>((resolver) => { continuar = resolver; }));
+    const servicio = configurar();
+    const activacion = servicio.activar();
+    await vi.waitFor(() => expect(continuar).toBeDefined());
+    expect(servicio.estado()).toBe('activando');
+    await servicio.desactivar();
+    continuar?.();
+    await activacion;
+    expect(servicio.estado()).toBe('inactivo');
+    expect(cliente.start).toHaveBeenCalledOnce();
   });
 
   it('un error del SDK tras iniciar queda en error y deshace el registro anónimo del dispositivo', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ token: tokenBeams() }));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => simular({ token: tokenBeams() }));
     cliente.setUserId.mockRejectedValue(new Error('fallo_beams'));
     const servicio = configurar();
     await servicio.activar();
     expect(servicio.estado()).toBe('error');
-    expect(cliente.stop).toHaveBeenCalledOnce();
+    expect(cliente.stop).toHaveBeenCalledTimes(3);
+    expect(esperar.mock.calls).toEqual([[2000], [4000]]);
   });
 
   it('errores de red, respuestas inválidas y tokens sin usuario terminan en error sin iniciar el SDK', async () => {
@@ -622,6 +736,7 @@ describe('PushBeamsService · avisos del dispositivo', () => {
     expect(sesion.invalidarSiVigente).toHaveBeenCalledOnce();
     expect(servicio.estado()).toBe('error');
     expect(cliente.start).not.toHaveBeenCalled();
+    expect(esperar).not.toHaveBeenCalled();
   });
 
   it('sin credencial no llama a la red', async () => {

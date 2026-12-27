@@ -58,6 +58,9 @@ export const PUSH_BEAMS_NATIVO = new InjectionToken<boolean>('PUSH_BEAMS_NATIVO'
 export const PUSH_BEAMS_SDK = new InjectionToken<() => Promise<SdkPush>>('PUSH_BEAMS_SDK', {
   providedIn: 'root', factory: () => () => import('@pusher/push-notifications-web'),
 });
+export const PUSH_BEAMS_ESPERAR = new InjectionToken<(milisegundos: number) => Promise<void>>('PUSH_BEAMS_ESPERAR', {
+  providedIn: 'root', factory: () => (milisegundos) => new Promise((resolver) => setTimeout(resolver, milisegundos)),
+});
 export const PUSH_ANDROID_PLATAFORMA = new InjectionToken<() => boolean>('PUSH_ANDROID_PLATAFORMA', {
   providedIn: 'root', factory: () => () => Capacitor.getPlatform() === 'android',
 });
@@ -106,11 +109,13 @@ const permisoNavegador = (): NotificationPermission | null => typeof Notificatio
 export class ProveedorPushWeb implements ProveedorPush {
   private cliente: ClientePush | null = null;
   private actual: EstadoPush;
+  private version = 0;
 
   constructor(
     private readonly instanceId: string,
     private readonly cargarSdk: () => Promise<SdkPush>,
     private readonly compatible: () => boolean,
+    private readonly esperar: (milisegundos: number) => Promise<void> = (milisegundos) => new Promise((resolver) => setTimeout(resolver, milisegundos)),
   ) {
     this.actual = !instanceId.trim() ? 'no_configurado' : this.compatible() ? 'inactivo' : 'no_disponible';
   }
@@ -141,32 +146,53 @@ export class ProveedorPushWeb implements ProveedorPush {
     if (this.actual === 'no_configurado' || this.actual === 'no_disponible' || this.actual === 'activando') return this.actual;
     if (permisoNavegador() === 'denied') return this.actual = 'bloqueado';
     this.actual = 'activando';
-    let iniciado = false;
-    try {
-      const token = await obtenerToken();
-      const idUsuario = usuarioDeToken(token);
-      const cliente = await this.crearCliente();
-      await cliente.start();
-      iniciado = true;
-      if (permisoNavegador() === 'denied') return this.actual = 'bloqueado';
-      let primero: string | null = token;
-      await cliente.setUserId(idUsuario, {
-        fetchToken: async () => {
-          if (primero) { const entregado = primero; primero = null; return { token: entregado }; }
-          return { token: await obtenerToken() };
-        },
-      });
-      return this.actual = 'activo';
-    } catch (error) {
-      if (iniciado) await this.cliente?.stop().catch(() => undefined);
-      if (permisoNavegador() === 'denied') return this.actual = 'bloqueado';
-      if (error instanceof PushError && error.estado === 503 && error.codigo === 'push_no_configurado') return this.actual = 'pendiente_servidor';
-      return this.actual = 'error';
+    const version = ++this.version;
+    for (let intento = 0; intento < 3; intento++) {
+      let iniciado = false;
+      let faseSdk = false;
+      let errorToken: unknown = null;
+      try {
+        if (version !== this.version) return this.actual;
+        if (permisoNavegador() === 'denied') return this.actual = 'bloqueado';
+        const token = await obtenerToken();
+        const idUsuario = usuarioDeToken(token);
+        if (version !== this.version) return this.actual;
+        const cliente = await this.crearCliente();
+        if (version !== this.version) return this.actual;
+        faseSdk = true;
+        await cliente.start();
+        iniciado = true;
+        if (version !== this.version) { await cliente.stop().catch(() => undefined); return this.actual; }
+        if (permisoNavegador() === 'denied') { await cliente.stop().catch(() => undefined); return this.actual = 'bloqueado'; }
+        let primero: string | null = token;
+        await cliente.setUserId(idUsuario, {
+          fetchToken: async () => {
+            if (primero) { const entregado = primero; primero = null; return { token: entregado }; }
+            try { return { token: await obtenerToken() }; }
+            catch (error) { errorToken = error; throw error; }
+          },
+        });
+        if (version !== this.version) { await cliente.stop().catch(() => undefined); return this.actual; }
+        if (permisoNavegador() === 'denied') { await cliente.stop().catch(() => undefined); return this.actual = 'bloqueado'; }
+        return this.actual = 'activo';
+      } catch (error) {
+        if (iniciado) await this.cliente?.stop().catch(() => undefined);
+        if (version !== this.version) return this.actual;
+        if (permisoNavegador() === 'denied') return this.actual = 'bloqueado';
+        const fallo = errorToken ?? error;
+        if (fallo instanceof PushError && fallo.estado === 503 && fallo.codigo === 'push_no_configurado') return this.actual = 'pendiente_servidor';
+        if (!faseSdk || errorToken !== null || (fallo instanceof PushError && fallo.codigo === 'sesion_reemplazada')) return this.actual = 'error';
+        if (intento === 2) return this.actual = 'error';
+        try { await this.esperar(2000 * (intento + 1)); }
+        catch { return this.actual = 'error'; }
+      }
     }
+    return this.actual = 'error';
   }
 
   async desactivar(): Promise<EstadoPush> {
     if (this.actual === 'no_configurado' || this.actual === 'no_disponible') return this.actual;
+    ++this.version;
     const cliente = this.cliente;
     if (!cliente) return this.actual = permisoNavegador() === 'denied' ? 'bloqueado' : 'inactivo';
     try {
@@ -369,7 +395,7 @@ export class PushBeamsService {
   private readonly proveedor: ProveedorPush | null = this.instanceId.trim()
     ? (inject(PUSH_BEAMS_NATIVO)
       ? new ProveedorPushAndroid(this.instanceId, inject(PUSH_ANDROID_PLATAFORMA), inject(PUSH_ANDROID_PLUGIN), inject(PUSH_ANDROID_HTTP), (estado) => this.estadoInterno.set(estado))
-      : new ProveedorPushWeb(this.instanceId, inject(PUSH_BEAMS_SDK), inject(PUSH_BEAMS_COMPATIBLE)))
+      : new ProveedorPushWeb(this.instanceId, inject(PUSH_BEAMS_SDK), inject(PUSH_BEAMS_COMPATIBLE), inject(PUSH_BEAMS_ESPERAR)))
     : null;
   private readonly estadoInterno = signal<EstadoPush>(this.proveedor ? this.proveedor.estado() : 'no_configurado');
   readonly estado = this.estadoInterno.asReadonly();
