@@ -1,10 +1,10 @@
-import { inject, Injectable } from '@angular/core';
+import { inject, Injectable, signal } from '@angular/core';
 import { apiUrl } from '../demo/api-base';
 import { EstadoCompra } from '../demo/compra-estado';
 import { CarritoService } from '../demo/carrito.service';
 
 export class AccesoError extends Error {
-  constructor(readonly estado: number, readonly codigo: string) {
+  constructor(readonly estado: number, readonly codigo: string, readonly reintentarEnSegundos: number | null = null) {
     super(codigo);
   }
 }
@@ -30,6 +30,8 @@ export class SesionService {
   private readonly carrito = inject(CarritoService);
   private titularVerificado: string | null = null;
   private avisoCambioContrasena = false;
+  private readonly perfilEnSesion = signal<PerfilCuenta | null>(null);
+  readonly cuentaActual = this.perfilEnSesion.asReadonly();
 
   get tieneSesion(): boolean {
     return this.token !== null;
@@ -75,6 +77,7 @@ export class SesionService {
     } finally {
       this.token = null;
       this.generacion++;
+      this.perfilEnSesion.set(null);
     }
   }
 
@@ -87,7 +90,11 @@ export class SesionService {
     }
     if (!respuesta.ok) {
       const cuerpo = await respuesta.json().catch(() => ({})) as { error?: string };
-      throw new AccesoError(respuesta.status, cuerpo?.error ?? 'error');
+      const reintento = respuesta.status === 429 ? respuesta.headers.get('Retry-After') : null;
+      const segundos = reintento && /^\d+$/.test(reintento) ? Number(reintento) :
+        reintento ? Math.ceil((Date.parse(reintento) - Date.now()) / 1000) : NaN;
+      throw new AccesoError(respuesta.status, cuerpo?.error ?? 'error',
+        Number.isSafeInteger(segundos) && segundos > 0 ? segundos : null);
     }
     return respuesta;
   }
@@ -140,6 +147,7 @@ export class SesionService {
         typeof perfil.correo !== 'string' ||
         (typeof perfil.id_usuario !== 'string' && !Number.isSafeInteger(perfil.id_usuario)) ||
         (perfil.telefono !== null && typeof perfil.telefono !== 'string')) throw new AccesoError(503, 'respuesta_invalida');
+    this.perfilEnSesion.set(perfil);
     return perfil;
   }
 
@@ -150,7 +158,27 @@ export class SesionService {
     if (perfil.rol !== 'Usuario' || typeof perfil.nombre_completo !== 'string' ||
         (typeof perfil.id_usuario !== 'string' && !Number.isSafeInteger(perfil.id_usuario)) ||
         (perfil.telefono !== null && typeof perfil.telefono !== 'string')) throw new AccesoError(503, 'respuesta_invalida');
+    this.perfilEnSesion.update((actual) => actual ? { ...actual, ...perfil } : null);
     return perfil;
+  }
+
+  async solicitarCambioCorreo(datos: { correo_nuevo: string; contrasena: string }): Promise<{ solicitud: string; expira_en_segundos: number }> {
+    const cuerpo = await this.datosDeCuenta<{ solicitud?: unknown; expira_en_segundos?: unknown }>('perfil/correo/solicitud', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos),
+    });
+    if (typeof cuerpo.solicitud !== 'string' || !cuerpo.solicitud ||
+        typeof cuerpo.expira_en_segundos !== 'number' || !Number.isSafeInteger(cuerpo.expira_en_segundos) ||
+        cuerpo.expira_en_segundos <= 0) throw new AccesoError(503, 'respuesta_invalida');
+    return { solicitud: cuerpo.solicitud, expira_en_segundos: cuerpo.expira_en_segundos };
+  }
+
+  async verificarCambioCorreo(datos: { solicitud: string; codigo: string }): Promise<string> {
+    const cuerpo = await this.datosDeCuenta<{ correo?: unknown }>('perfil/correo/verificacion', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos),
+    });
+    if (typeof cuerpo.correo !== 'string' || !cuerpo.correo) throw new AccesoError(503, 'respuesta_invalida');
+    this.perfilEnSesion.update((actual) => actual ? { ...actual, correo: cuerpo.correo as string } : null);
+    return cuerpo.correo;
   }
 
   async cambiarContrasena(datos: { contrasena_actual: string; contrasena_nueva: string }): Promise<void> {

@@ -1,4 +1,4 @@
-import { Component, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { afterNextRender, Component, ElementRef, inject, Injector, OnDestroy, OnInit, signal, ViewChild } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators, type AbstractControl, type ValidationErrors } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { IonContent } from '@ionic/angular';
@@ -11,6 +11,7 @@ import { MapaPuntoComponent, type PuntoMapa } from '../mapa/mapa-punto.component
 
 type CampoPerfil = 'nombre_completo' | 'telefono';
 type CampoContrasena = 'contrasena_actual' | 'contrasena_nueva' | 'confirmacion';
+type CampoCorreo = 'correo_nuevo' | 'contrasena';
 
 function textoPermitido(control: AbstractControl): ValidationErrors | null {
   const texto = String(control.value ?? '');
@@ -27,7 +28,12 @@ function textoPermitido(control: AbstractControl): ValidationErrors | null {
 export class CuentaPage implements OnInit, OnDestroy {
   private readonly sesion = inject(SesionService);
   private readonly router = inject(Router);
+  private readonly injector = inject(Injector);
   private readonly direccionesApi = inject(DireccionesService);
+  @ViewChild('campoCodigo') private campoCodigo?: ElementRef<HTMLInputElement>;
+  private solicitudCorreo: string | null = null;
+  private versionCorreo = 0;
+  private temporizadorCorreo?: ReturnType<typeof setTimeout>;
   private solicitudUbicacion = 0;
   private solicitudCobertura = 0;
   private temporizadorCobertura?: ReturnType<typeof setTimeout>;
@@ -39,6 +45,12 @@ export class CuentaPage implements OnInit, OnDestroy {
   readonly perfil = signal<PerfilCuenta | null>(null);
   readonly perfilEnviado = signal(false);
   readonly contrasenaEnviada = signal(false);
+  readonly pasoCorreo = signal<'cerrado' | 'solicitud' | 'verificacion'>('cerrado');
+  readonly procesandoCorreo = signal(false);
+  readonly correoEnviado = signal(false);
+  readonly codigoEnviado = signal(false);
+  readonly avisoCorreo = signal('');
+  readonly esperaCorreo = signal(false);
   readonly direcciones = signal<Direccion[]>([]);
   readonly cargandoDirecciones = signal(false);
   readonly guardandoDireccion = signal(false);
@@ -65,6 +77,15 @@ export class CuentaPage implements OnInit, OnDestroy {
     telefono: new FormControl('', { nonNullable: true, validators: [Validators.maxLength(20), textoPermitido] }),
   });
 
+  readonly formularioCorreo = new FormGroup({
+    correo_nuevo: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.email, Validators.maxLength(150)] }),
+    contrasena: new FormControl('', { nonNullable: true, validators: [Validators.required] }),
+  });
+
+  readonly formularioCodigo = new FormGroup({
+    codigo: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.pattern(/^[0-9]{6}$/)] }),
+  });
+
   readonly formularioContrasena = new FormGroup({
     contrasena_actual: new FormControl('', { nonNullable: true, validators: [Validators.required] }),
     contrasena_nueva: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.minLength(8), Validators.maxLength(128)] }),
@@ -77,6 +98,8 @@ export class CuentaPage implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    clearTimeout(this.temporizadorCorreo);
+    this.descartarSolicitudCorreo();
     this.solicitudUbicacion++;
     this.cancelarCobertura();
     this.formularioPerfil.reset();
@@ -93,6 +116,7 @@ export class CuentaPage implements OnInit, OnDestroy {
       this.perfil.set(perfil);
       this.formularioPerfil.setValue({ nombre_completo: perfil.nombre_completo, telefono: perfil.telefono ?? '' });
     } catch (error) {
+      this.descartarSolicitudCorreo();
       this.perfil.set(null);
       this.avisoCarga.set(this.mensajeError(error));
       if (error instanceof AccesoError && error.estado === 401 && error.codigo !== 'sesion_reemplazada') await this.router.navigateByUrl('/acceso');
@@ -352,6 +376,117 @@ export class CuentaPage implements OnInit, OnDestroy {
     if (!(control.touched || this.perfilEnviado()) || !control.invalid) return null;
     if (control.hasError('maxlength')) return campo === 'telefono' ? 'El teléfono admite hasta 20 caracteres.' : 'El nombre admite hasta 150 caracteres.';
     return 'Escriba un valor válido, sin caracteres de control.';
+  }
+
+  abrirCambioCorreo(): void {
+    if (this.procesandoCorreo() || this.procesando() || !this.perfil()) return;
+    this.descartarSolicitudCorreo();
+    this.avisoCorreo.set('');
+    this.pasoCorreo.set('solicitud');
+  }
+
+  cancelarCambioCorreo(): void {
+    if (this.procesandoCorreo()) return;
+    this.descartarSolicitudCorreo();
+    this.avisoCorreo.set('Cambio de correo cancelado.');
+  }
+
+  private descartarSolicitudCorreo(): void {
+    this.versionCorreo++;
+    this.solicitudCorreo = null;
+    this.pasoCorreo.set('cerrado');
+    this.formularioCorreo.reset();
+    this.formularioCodigo.reset();
+    this.correoEnviado.set(false);
+    this.codigoEnviado.set(false);
+  }
+
+  errorCorreo(campo: CampoCorreo | 'codigo'): string | null {
+    const control = campo === 'codigo' ? this.formularioCodigo.controls.codigo : this.formularioCorreo.controls[campo];
+    if (!(control.touched || (campo === 'codigo' ? this.codigoEnviado() : this.correoEnviado())) || !control.invalid) return null;
+    if (control.hasError('required')) return 'Este campo es obligatorio.';
+    if (campo === 'codigo') return 'Escriba los 6 dígitos del código.';
+    if (campo === 'correo_nuevo') return control.hasError('maxlength') ? 'El correo admite hasta 150 caracteres.' : 'Revise el formato del correo.';
+    return 'Revise la contraseña actual.';
+  }
+
+  async solicitarCorreo(): Promise<void> {
+    if (this.pasoCorreo() !== 'solicitud' || this.procesandoCorreo() || this.procesando() || this.esperaCorreo() || !this.perfil()) return;
+    this.avisoCorreo.set('');
+    this.correoEnviado.set(true);
+    this.formularioCorreo.markAllAsTouched();
+    if (this.formularioCorreo.invalid) return;
+    const { correo_nuevo, contrasena } = this.formularioCorreo.getRawValue();
+    if (correo_nuevo.trim().toLowerCase() === this.perfil()?.correo.toLowerCase()) {
+      this.avisoCorreo.set('Escriba un correo diferente del actual.');
+      return;
+    }
+    this.procesandoCorreo.set(true);
+    const version = this.versionCorreo;
+    try {
+      const resultado = await this.sesion.solicitarCambioCorreo({ correo_nuevo: correo_nuevo.trim(), contrasena });
+      if (version !== this.versionCorreo) return;
+      this.solicitudCorreo = resultado.solicitud;
+      this.pasoCorreo.set('verificacion');
+      this.avisoCorreo.set('Enviamos un código al correo nuevo. Escríbalo para confirmar el cambio; vence en 15 minutos.');
+      afterNextRender(() => this.campoCodigo?.nativeElement.focus(), { injector: this.injector });
+    } catch (error) {
+      if (version !== this.versionCorreo) return;
+      this.avisoCorreo.set(this.mensajeCorreo(error, 'solicitud'));
+      if (error instanceof AccesoError && error.estado === 401) {
+        this.descartarSolicitudCorreo();
+        if (error.codigo !== 'sesion_reemplazada') await this.router.navigateByUrl('/acceso');
+      }
+    } finally {
+      this.formularioCorreo.controls.contrasena.reset();
+      this.procesandoCorreo.set(false);
+    }
+  }
+
+  async verificarCorreo(): Promise<void> {
+    if (this.pasoCorreo() !== 'verificacion' || !this.solicitudCorreo || this.procesandoCorreo() || this.procesando() || this.esperaCorreo() || !this.perfil()) return;
+    this.avisoCorreo.set('');
+    this.codigoEnviado.set(true);
+    this.formularioCodigo.markAllAsTouched();
+    if (this.formularioCodigo.invalid) return;
+    this.procesandoCorreo.set(true);
+    const version = this.versionCorreo;
+    try {
+      const correo = await this.sesion.verificarCambioCorreo({ solicitud: this.solicitudCorreo, codigo: this.formularioCodigo.controls.codigo.value });
+      if (version !== this.versionCorreo) return;
+      this.perfil.update((actual) => actual ? { ...actual, correo } : null);
+      this.descartarSolicitudCorreo();
+      this.avisoCorreo.set('Correo actualizado correctamente.');
+    } catch (error) {
+      if (version !== this.versionCorreo) return;
+      this.avisoCorreo.set(this.mensajeCorreo(error, 'verificacion'));
+      if (error instanceof AccesoError && error.estado === 401) {
+        this.descartarSolicitudCorreo();
+        if (error.codigo !== 'sesion_reemplazada') await this.router.navigateByUrl('/acceso');
+      }
+    } finally {
+      this.formularioCodigo.reset();
+      this.procesandoCorreo.set(false);
+    }
+  }
+
+  private mensajeCorreo(error: unknown, paso: 'solicitud' | 'verificacion'): string {
+    if (!(error instanceof AccesoError)) return 'El servicio de correo no está disponible. Inténtelo más tarde.';
+    if (error.estado === 429) {
+      if (error.reintentarEnSegundos !== null) {
+        this.esperaCorreo.set(true);
+        clearTimeout(this.temporizadorCorreo);
+        this.temporizadorCorreo = setTimeout(() => this.esperaCorreo.set(false), Math.min(error.reintentarEnSegundos * 1000, 2147483647));
+        return `Demasiados intentos. Espere ${error.reintentarEnSegundos} segundos antes de volver a intentarlo.`;
+      }
+      return 'Demasiados intentos. Espere antes de volver a intentarlo.';
+    }
+    if (error.codigo === 'sesion_reemplazada') return 'La sesión cambió. Vuelva a consultar su cuenta.';
+    if (error.estado === 401) return 'La sesión venció. Inicie sesión de nuevo.';
+    if (error.estado === 403 && error.codigo === 'credenciales_invalidas') return 'La contraseña actual es incorrecta.';
+    if (error.estado === 409 && error.codigo === 'correo_no_disponible') return 'El correo no está disponible. Use otro correo.';
+    if (error.estado === 400) return paso === 'verificacion' ? 'El código es incorrecto o venció. Compruébelo o solicite otro.' : 'Revise el correo nuevo y vuelva a intentarlo.';
+    return 'El servicio de correo no está disponible. Inténtelo más tarde.';
   }
 
   errorContrasena(campo: CampoContrasena): string | null {

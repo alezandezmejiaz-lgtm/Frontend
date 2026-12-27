@@ -16,8 +16,44 @@
         <div class="campo">
           <strong>Correo electrónico</strong>
           <p class="dato-correo">{{ perfil()?.correo }}</p>
-          <p class="ayuda">El correo no se puede cambiar desde esta pantalla.</p>
+          @if (pasoCorreo() === 'cerrado') {
+            <button type="button" class="enlace" [disabled]="procesando()" (click)="abrirCambioCorreo()">Cambiar correo</button>
+          }
         </div>
+        @if (pasoCorreo() === 'solicitud') {
+          <form [formGroup]="formularioCorreo" (ngSubmit)="solicitarCorreo()" novalidate>
+            <h3>Solicitar código de verificación</h3>
+            <div class="campo">
+              <label for="correo-nuevo">Correo nuevo</label>
+              <input id="correo-nuevo" type="email" formControlName="correo_nuevo" autocomplete="email" maxlength="150" [attr.aria-invalid]="!!errorCorreo('correo_nuevo')" [attr.aria-describedby]="errorCorreo('correo_nuevo') ? 'error-correo-nuevo' : null" />
+              @if (errorCorreo('correo_nuevo'); as mensaje) { <p id="error-correo-nuevo" class="error" role="alert">{{ mensaje }}</p> }
+            </div>
+            <div class="campo">
+              <label for="correo-contrasena">Contraseña actual</label>
+              <input id="correo-contrasena" type="password" formControlName="contrasena" autocomplete="current-password" [attr.aria-invalid]="!!errorCorreo('contrasena')" [attr.aria-describedby]="errorCorreo('contrasena') ? 'error-correo-contrasena' : null" />
+              @if (errorCorreo('contrasena'); as mensaje) { <p id="error-correo-contrasena" class="error" role="alert">{{ mensaje }}</p> }
+            </div>
+            <div class="acciones-direccion">
+              <button type="submit" [disabled]="procesandoCorreo() || esperaCorreo() || procesando()">{{ procesandoCorreo() ? 'Solicitando…' : 'Enviar código' }}</button>
+              <button type="button" class="enlace" [disabled]="procesandoCorreo()" (click)="cancelarCambioCorreo()">Cancelar</button>
+            </div>
+          </form>
+        } @else if (pasoCorreo() === 'verificacion') {
+          <form [formGroup]="formularioCodigo" (ngSubmit)="verificarCorreo()" novalidate>
+            <h3>Verificar correo nuevo</h3>
+            <div class="campo">
+              <label for="correo-codigo">Código de 6 dígitos</label>
+              <input #campoCodigo id="correo-codigo" type="text" formControlName="codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="6" [attr.aria-invalid]="!!errorCorreo('codigo')" [attr.aria-describedby]="errorCorreo('codigo') ? 'error-correo-codigo' : 'ayuda-correo-codigo'" />
+              <p id="ayuda-correo-codigo" class="ayuda">Revise el correo nuevo. El código vence en 15 minutos.</p>
+              @if (errorCorreo('codigo'); as mensaje) { <p id="error-correo-codigo" class="error" role="alert">{{ mensaje }}</p> }
+            </div>
+            <div class="acciones-direccion">
+              <button type="submit" [disabled]="procesandoCorreo() || esperaCorreo() || procesando()">{{ procesandoCorreo() ? 'Verificando…' : 'Confirmar correo' }}</button>
+              <button type="button" class="enlace" [disabled]="procesandoCorreo()" (click)="cancelarCambioCorreo()">Cancelar</button>
+            </div>
+          </form>
+        }
+        <p class="estado-correo" aria-live="polite" aria-atomic="true">{{ avisoCorreo() }}</p>
         <form [formGroup]="formularioPerfil" (ngSubmit)="guardarPerfil()" novalidate>
           <div class="campo">
             <label for="cuenta-nombre">Nombre completo</label>

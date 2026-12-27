@@ -5,11 +5,13 @@ ion-content{--background:var(--cc-background)}
 a,.enlace{color:var(--cc-link)}
 h1{font-size:clamp(1.5rem,3vw,2rem);margin:var(--cc-space-8) 0 var(--cc-space-6)}
 h2{font-size:1.2rem;margin:0 0 var(--cc-space-4)}
+h3{font-size:1rem;margin:var(--cc-space-6) 0 var(--cc-space-4)}
 .panel{padding:var(--cc-space-6);background:var(--cc-surface);border:1px solid var(--cc-border);border-radius:var(--cc-radius);margin-bottom:var(--cc-space-6)}
 .panel p{line-height:1.5}
 .campo{margin-bottom:var(--cc-space-4)}
 label{display:block;font-weight:600;margin-bottom:var(--cc-space-2)}
 .dato-correo{overflow-wrap:anywhere;margin:var(--cc-space-2) 0}
+.estado-correo:empty{display:none}
 input{display:block;box-sizing:border-box;width:100%;min-height:var(--cc-target);border:1px solid var(--cc-control-border);border-radius:var(--cc-radius-sm);background:var(--cc-surface);color:var(--cc-text);padding:var(--cc-space-3);font:inherit}
 button{min-height:var(--cc-target);border:0;border-radius:var(--cc-radius-sm);background:var(--cc-action);color:var(--cc-on-action);padding:var(--cc-space-2) var(--cc-space-4);font:inherit;font-weight:700}
 .enlace{background:transparent}

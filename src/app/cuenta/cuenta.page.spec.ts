@@ -3,7 +3,7 @@ import { provideRouter, Router } from '@angular/router';
 import { vi } from 'vitest';
 import { CuentaPage } from './cuenta.page';
 import { AccesoPage } from '../acceso/acceso.page';
-import { SesionService } from '../acceso/sesion.service';
+import { AccesoError, SesionService } from '../acceso/sesion.service';
 import { routes } from '../app.routes';
 import { DireccionError, DireccionesService } from './direcciones.service';
 import { CARGAR_LEAFLET } from '../mapa/mapa-punto.component';
@@ -349,5 +349,161 @@ describe('CuentaPage', () => {
     pagina.marcarPunto({ latitud: '-0.93000000', longitud: '-80.21000000' });
     await vi.advanceTimersByTimeAsync(400);
     expect(pagina.avisoCobertura()).toContain('No se pudo verificar la cobertura');
+  });
+
+  it('solicita el código, enfoca el segundo paso, confirma y muestra el correo actualizado', async () => {
+    const sesion = TestBed.inject(SesionService);
+    vi.spyOn(sesion, 'consultarCuenta').mockResolvedValue(perfil);
+    const solicitar = vi.spyOn(sesion, 'solicitarCambioCorreo').mockResolvedValue({ solicitud: 'firmada', expira_en_segundos: 900 });
+    const verificar = vi.spyOn(sesion, 'verificarCambioCorreo').mockResolvedValue('nuevo@test.local');
+    const fixture = TestBed.createComponent(CuentaPage);
+    fixture.detectChanges();
+    await fixture.componentInstance.cargar();
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    const html = fixture.nativeElement as HTMLElement;
+    expect(html.textContent).toContain('Cambiar correo');
+    pagina.abrirCambioCorreo();
+    fixture.detectChanges();
+    expect(html.querySelector('input#correo-nuevo')).not.toBeNull();
+    expect(html.querySelector('#correo-codigo')).toBeNull();
+    pagina.formularioCorreo.setValue({ correo_nuevo: 'nuevo@test.local', contrasena: 'clave-actual' });
+    await pagina.solicitarCorreo();
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(document.activeElement).toBe(html.querySelector('#correo-codigo')));
+    expect(solicitar).toHaveBeenCalledWith({ correo_nuevo: 'nuevo@test.local', contrasena: 'clave-actual' });
+    expect(pagina.formularioCorreo.controls.contrasena.value).toBe('');
+    expect(html.querySelector('[aria-live="polite"]')?.textContent).toContain('vence en 15 minutos');
+    pagina.formularioCodigo.controls.codigo.setValue('123456');
+    await pagina.verificarCorreo();
+    fixture.detectChanges();
+    expect(verificar).toHaveBeenCalledWith({ solicitud: 'firmada', codigo: '123456' });
+    expect(pagina.pasoCorreo()).toBe('cerrado');
+    expect(pagina.formularioCodigo.controls.codigo.value).toBe('');
+    expect(html.querySelector('.dato-correo')?.textContent).toContain('nuevo@test.local');
+    expect(pagina.avisoCorreo()).toBe('Correo actualizado correctamente.');
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it('valida correo nuevo y código de seis dígitos antes de solicitar o verificar', async () => {
+    const sesion = TestBed.inject(SesionService);
+    const solicitar = vi.spyOn(sesion, 'solicitarCambioCorreo').mockResolvedValue({ solicitud: 'firmada', expira_en_segundos: 900 });
+    const verificar = vi.spyOn(sesion, 'verificarCambioCorreo').mockResolvedValue('nuevo@test.local');
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.cargando.set(false);
+    pagina.perfil.set(perfil);
+    pagina.abrirCambioCorreo();
+    pagina.formularioCorreo.setValue({ correo_nuevo: 'incorrecto', contrasena: 'clave' });
+    await pagina.solicitarCorreo();
+    expect(pagina.errorCorreo('correo_nuevo')).toContain('formato');
+    pagina.formularioCorreo.controls.correo_nuevo.setValue(perfil.correo);
+    await pagina.solicitarCorreo();
+    expect(pagina.avisoCorreo()).toContain('diferente');
+    expect(solicitar).not.toHaveBeenCalled();
+    pagina.formularioCorreo.controls.correo_nuevo.setValue('nuevo@test.local');
+    await pagina.solicitarCorreo();
+    pagina.formularioCodigo.controls.codigo.setValue('12345a');
+    await pagina.verificarCorreo();
+    expect(pagina.errorCorreo('codigo')).toContain('6 dígitos');
+    expect(verificar).not.toHaveBeenCalled();
+  });
+
+  it('cancelar descarta el token, el código y la contraseña; una nueva solicitud no puede reutilizarlo', async () => {
+    const sesion = TestBed.inject(SesionService);
+    vi.spyOn(sesion, 'solicitarCambioCorreo').mockResolvedValue({ solicitud: 'firmada', expira_en_segundos: 900 });
+    const verificar = vi.spyOn(sesion, 'verificarCambioCorreo');
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.cargando.set(false);
+    pagina.perfil.set(perfil);
+    pagina.abrirCambioCorreo();
+    pagina.formularioCorreo.setValue({ correo_nuevo: 'nuevo@test.local', contrasena: 'clave' });
+    await pagina.solicitarCorreo();
+    pagina.formularioCodigo.controls.codigo.setValue('123456');
+    pagina.cancelarCambioCorreo();
+    expect(pagina.pasoCorreo()).toBe('cerrado');
+    expect(pagina.formularioCorreo.controls.contrasena.value).toBe('');
+    expect(pagina.formularioCodigo.controls.codigo.value).toBe('');
+    await pagina.verificarCorreo();
+    expect(verificar).not.toHaveBeenCalled();
+    pagina.abrirCambioCorreo();
+    expect(pagina.pasoCorreo()).toBe('solicitud');
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it.each([
+    [403, 'credenciales_invalidas', 'solicitud', 'contraseña actual es incorrecta'],
+    [400, 'entrada_invalida', 'solicitud', 'Revise el correo nuevo'],
+    [503, 'correo_no_configurado', 'solicitud', 'servicio de correo no está disponible'],
+    [409, 'correo_no_disponible', 'verificacion', 'correo no está disponible'],
+    [400, 'codigo_invalido', 'verificacion', 'código es incorrecto o venció'],
+    [503, 'correo_no_disponible', 'verificacion', 'servicio de correo no está disponible'],
+  ] as const)('muestra %i %s en %s sin revelar secretos', async (estado, codigo, paso, mensaje) => {
+    const sesion = TestBed.inject(SesionService);
+    vi.spyOn(sesion, 'solicitarCambioCorreo').mockImplementation(async () => {
+      if (paso === 'solicitud') throw new AccesoError(estado, codigo);
+      return { solicitud: 'firmada', expira_en_segundos: 900 };
+    });
+    vi.spyOn(sesion, 'verificarCambioCorreo').mockRejectedValue(new AccesoError(estado, codigo));
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.cargando.set(false);
+    pagina.perfil.set(perfil);
+    pagina.abrirCambioCorreo();
+    pagina.formularioCorreo.setValue({ correo_nuevo: 'nuevo@test.local', contrasena: 'clave' });
+    await pagina.solicitarCorreo();
+    if (paso === 'verificacion') {
+      pagina.formularioCodigo.controls.codigo.setValue('111111');
+      await pagina.verificarCorreo();
+      expect(pagina.formularioCodigo.controls.codigo.value).toBe('');
+    }
+    expect(pagina.avisoCorreo()).toContain(mensaje);
+    expect(pagina.avisoCorreo()).not.toContain('firmada');
+    expect(pagina.formularioCorreo.controls.contrasena.value).toBe('');
+  });
+
+  it.each(['solicitud', 'verificacion'] as const)('429 en %s bloquea reintentos hasta Retry-After', async (paso) => {
+    const sesion = TestBed.inject(SesionService);
+    const solicitar = vi.spyOn(sesion, 'solicitarCambioCorreo').mockImplementation(async () => {
+      if (paso === 'solicitud') throw new AccesoError(429, 'demasiados_intentos', 2);
+      return { solicitud: 'firmada', expira_en_segundos: 900 };
+    });
+    const verificar = vi.spyOn(sesion, 'verificarCambioCorreo').mockRejectedValue(new AccesoError(429, 'demasiados_intentos', 2));
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.cargando.set(false);
+    pagina.perfil.set(perfil);
+    pagina.abrirCambioCorreo();
+    pagina.formularioCorreo.setValue({ correo_nuevo: 'nuevo@test.local', contrasena: 'clave' });
+    await pagina.solicitarCorreo();
+    if (paso === 'verificacion') {
+      pagina.formularioCodigo.controls.codigo.setValue('123456');
+      await pagina.verificarCorreo();
+    }
+    expect(pagina.esperaCorreo()).toBe(true);
+    expect(pagina.avisoCorreo()).toContain('Espere 2 segundos');
+    await (paso === 'solicitud' ? pagina.solicitarCorreo() : pagina.verificarCorreo());
+    expect(paso === 'solicitud' ? solicitar : verificar).toHaveBeenCalledOnce();
+    pagina.ngOnDestroy();
+  });
+
+  it.each(['solicitud', 'verificacion'] as const)('401 en %s descarta la solicitud y dirige a acceso', async (paso) => {
+    const sesion = TestBed.inject(SesionService);
+    vi.spyOn(sesion, 'solicitarCambioCorreo').mockImplementation(async () => {
+      if (paso === 'solicitud') throw new AccesoError(401, 'sesion_no_valida');
+      return { solicitud: 'firmada', expira_en_segundos: 900 };
+    });
+    vi.spyOn(sesion, 'verificarCambioCorreo').mockRejectedValue(new AccesoError(401, 'sesion_no_valida'));
+    const navegar = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    const pagina = TestBed.createComponent(CuentaPage).componentInstance;
+    pagina.cargando.set(false);
+    pagina.perfil.set(perfil);
+    pagina.abrirCambioCorreo();
+    pagina.formularioCorreo.setValue({ correo_nuevo: 'nuevo@test.local', contrasena: 'clave' });
+    await pagina.solicitarCorreo();
+    if (paso === 'verificacion') {
+      pagina.formularioCodigo.controls.codigo.setValue('123456');
+      await pagina.verificarCorreo();
+    }
+    expect(pagina.avisoCorreo()).toContain('sesión venció');
+    expect(pagina.pasoCorreo()).toBe('cerrado');
+    expect(navegar).toHaveBeenCalledWith('/acceso');
   });
 });

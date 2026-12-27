@@ -61,4 +61,52 @@ describe('SesionService (Mi cuenta)', () => {
     expect(sesion.credencial).toBe('token-prueba');
     expect(sesion.tomarAvisoCambioContrasena()).toBe(false);
   });
+
+  it('solicita y verifica el correo con cuerpos cerrados, Bearer y perfil en memoria sin persistir secretos', async () => {
+    const fetchEspia = vi.spyOn(globalThis, 'fetch');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ token: 'token-prueba' }), { status: 200 }));
+    const sesion = TestBed.inject(SesionService);
+    await sesion.iniciar('ana@test.local', 'clave');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ id_usuario: '1', rol: 'Usuario', nombre_completo: 'Ana', telefono: null, correo: 'ana@test.local' }), { status: 200 }));
+    await sesion.consultarCuenta();
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ solicitud: 'solicitud-firmada', expira_en_segundos: 900 }), { status: 202 }));
+    expect(await sesion.solicitarCambioCorreo({ correo_nuevo: 'nuevo@test.local', contrasena: 'clave-actual' })).toEqual({ solicitud: 'solicitud-firmada', expira_en_segundos: 900 });
+    expect(fetchEspia).toHaveBeenLastCalledWith('/api/usuarios/perfil/correo/solicitud', expect.objectContaining({
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-prueba' },
+      body: JSON.stringify({ correo_nuevo: 'nuevo@test.local', contrasena: 'clave-actual' }),
+    }));
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ correo: 'nuevo@test.local' }), { status: 200 }));
+    expect(await sesion.verificarCambioCorreo({ solicitud: 'solicitud-firmada', codigo: '123456' })).toBe('nuevo@test.local');
+    expect(fetchEspia).toHaveBeenLastCalledWith('/api/usuarios/perfil/correo/verificacion', expect.objectContaining({
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-prueba' },
+      body: JSON.stringify({ solicitud: 'solicitud-firmada', codigo: '123456' }),
+    }));
+    expect(sesion.cuentaActual()?.correo).toBe('nuevo@test.local');
+    expect(sesion.credencial).toBe('token-prueba');
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it('rechaza respuestas incompletas y no actualiza el correo en memoria', async () => {
+    const fetchEspia = vi.spyOn(globalThis, 'fetch');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ token: 'token-prueba' }), { status: 200 }));
+    const sesion = TestBed.inject(SesionService);
+    await sesion.iniciar('ana@test.local', 'clave');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ solicitud: '' }), { status: 202 }));
+    await expect(sesion.solicitarCambioCorreo({ correo_nuevo: 'nuevo@test.local', contrasena: 'clave' })).rejects.toMatchObject({ estado: 503, codigo: 'respuesta_invalida' });
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ correo: null }), { status: 200 }));
+    await expect(sesion.verificarCambioCorreo({ solicitud: 's', codigo: '123456' })).rejects.toMatchObject({ estado: 503, codigo: 'respuesta_invalida' });
+    expect(sesion.cuentaActual()).toBeNull();
+  });
+
+  it('respeta Retry-After y un 401 invalida solo la sesión iniciadora', async () => {
+    const fetchEspia = vi.spyOn(globalThis, 'fetch');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ token: 'token-prueba' }), { status: 200 }));
+    const sesion = TestBed.inject(SesionService);
+    await sesion.iniciar('ana@test.local', 'clave');
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'demasiados_intentos' }), { status: 429, headers: { 'Retry-After': '42' } }));
+    await expect(sesion.solicitarCambioCorreo({ correo_nuevo: 'nuevo@test.local', contrasena: 'clave' })).rejects.toMatchObject({ estado: 429, reintentarEnSegundos: 42 });
+    fetchEspia.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'sesion_no_valida' }), { status: 401 }));
+    await expect(sesion.verificarCambioCorreo({ solicitud: 's', codigo: '123456' })).rejects.toMatchObject({ estado: 401 });
+    expect(sesion.credencial).toBeNull();
+  });
 });
