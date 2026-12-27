@@ -1,5 +1,5 @@
 import { inject, Injectable, InjectionToken, signal } from '@angular/core';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { environment } from '../../environments/environment';
 import { SesionService, type CredencialSesion } from '../acceso/sesion.service';
 import { apiUrl } from './api-base';
@@ -37,6 +37,17 @@ export interface PluginPushAndroid {
   addListener(evento: 'registration', respuesta: (dato: { value: string }) => void): Promise<ManejadorPushAndroid>;
   addListener(evento: 'registrationError', respuesta: (dato: unknown) => void): Promise<ManejadorPushAndroid>;
 }
+
+export interface ClienteHttpPush {
+  request(opciones: {
+    url: string; method: 'POST' | 'PUT' | 'DELETE'; headers?: Record<string, string>;
+    data?: unknown; connectTimeout: number; readTimeout: number;
+  }): Promise<{ status: number; data: unknown }>;
+}
+
+export const PUSH_ANDROID_HTTP = new InjectionToken<ClienteHttpPush>('PUSH_ANDROID_HTTP', {
+  providedIn: 'root', factory: () => ({ request: (opciones) => CapacitorHttp.request(opciones) }),
+});
 
 export const PUSH_BEAMS_INSTANCE_ID = new InjectionToken<string>('PUSH_BEAMS_INSTANCE_ID', {
   providedIn: 'root', factory: () => environment.pushBeamsInstanceId,
@@ -181,6 +192,7 @@ export class ProveedorPushAndroid implements ProveedorPush {
     private readonly instanceId: string,
     plataformaAndroid: () => boolean,
     private readonly cargarPlugin: () => Promise<PluginPushAndroid>,
+    private readonly http: ClienteHttpPush,
     private readonly alCambiarEstado: (estado: EstadoPush) => void = () => undefined,
   ) {
     this.actual = !instanceId.trim() ? 'no_configurado' : plataformaAndroid() ? 'inactivo' : 'no_disponible';
@@ -256,25 +268,24 @@ export class ProveedorPushAndroid implements ProveedorPush {
     catch { return this.actual = 'inactivo'; }
   }
 
-  private async peticion(ruta: string, opciones: RequestInit): Promise<Response> {
-    const control = new AbortController();
-    const temporizador = setTimeout(() => control.abort(), 10000);
-    try {
-      const id = encodeURIComponent(this.instanceId.trim());
-      const respuesta = await fetch(`https://${id}.pushnotifications.pusher.com/device_api/v1/instances/${id}${ruta}`, {
-        ...opciones, signal: control.signal, cache: 'no-store',
-      });
-      if (!respuesta.ok) throw new PushError(respuesta.status, 'beams_error');
-      return respuesta;
-    } finally { clearTimeout(temporizador); }
+  private async peticion(ruta: string, opciones: { method: 'POST' | 'PUT' | 'DELETE'; headers?: Record<string, string>; data?: unknown }): Promise<{ status: number; data: unknown }> {
+    const id = encodeURIComponent(this.instanceId.trim());
+    const respuesta = await this.http.request({
+      url: `https://${id}.pushnotifications.pusher.com/device_api/v1/instances/${id}${ruta}`,
+      ...opciones, headers: opciones.headers ?? {}, connectTimeout: 10000, readTimeout: 10000,
+    });
+    if (respuesta.status < 200 || respuesta.status >= 300 || (opciones.method !== 'DELETE' && respuesta.status !== 200)) {
+      throw new PushError(respuesta.status, 'beams_error');
+    }
+    return respuesta;
   }
 
   private async registrarDispositivo(token: string): Promise<string> {
     const respuesta = await this.peticion('/devices/fcm', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token, metadata: { sdkVersion: 'capacitor-1' } }),
+      data: { token, metadata: { sdkVersion: 'capacitor-1' } },
     });
-    const datos: unknown = await respuesta.json();
+    const datos: unknown = respuesta.data;
     if (!datos || typeof datos !== 'object' || !('id' in datos) || typeof datos.id !== 'string' || !datos.id) {
       throw new PushError(502, 'respuesta_invalida');
     }
@@ -357,7 +368,7 @@ export class PushBeamsService {
   private readonly instanceId = inject(PUSH_BEAMS_INSTANCE_ID);
   private readonly proveedor: ProveedorPush | null = this.instanceId.trim()
     ? (inject(PUSH_BEAMS_NATIVO)
-      ? new ProveedorPushAndroid(this.instanceId, inject(PUSH_ANDROID_PLATAFORMA), inject(PUSH_ANDROID_PLUGIN), (estado) => this.estadoInterno.set(estado))
+      ? new ProveedorPushAndroid(this.instanceId, inject(PUSH_ANDROID_PLATAFORMA), inject(PUSH_ANDROID_PLUGIN), inject(PUSH_ANDROID_HTTP), (estado) => this.estadoInterno.set(estado))
       : new ProveedorPushWeb(this.instanceId, inject(PUSH_BEAMS_SDK), inject(PUSH_BEAMS_COMPATIBLE)))
     : null;
   private readonly estadoInterno = signal<EstadoPush>(this.proveedor ? this.proveedor.estado() : 'no_configurado');
