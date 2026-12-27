@@ -5,6 +5,19 @@ import {
   PUSH_BEAMS_NATIVO, PUSH_BEAMS_SDK, usuarioDeToken, type ClientePush, type PluginPushAndroid, type SdkPush,
 } from './push-beams.service';
 
+const pluginNativo = vi.hoisted(() => ({
+  checkPermissions: vi.fn(), requestPermissions: vi.fn(), register: vi.fn(), unregister: vi.fn(), addListener: vi.fn(),
+}));
+
+vi.mock('@capacitor/push-notifications', () => ({
+  PushNotifications: new Proxy(pluginNativo, {
+    get(objetivo, propiedad, receptor) {
+      if (propiedad === 'then') throw new Error('PushNotifications.then() is not implemented on android');
+      return Reflect.get(objetivo, propiedad, receptor);
+    },
+  }),
+}));
+
 const codificar = (objeto: unknown) => btoa(JSON.stringify(objeto)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 const tokenBeams = (sub: unknown = 'usuario-opaco-7') => `${codificar({ alg: 'HS256' })}.${codificar({ sub })}.firma`;
 const simular = (cuerpo: unknown, estado = 200) => new Response(JSON.stringify(cuerpo), { status: estado });
@@ -431,6 +444,76 @@ describe('PushBeamsService · avisos del dispositivo', () => {
       await servicio.desactivar();
       expect(plugin.unregister).toHaveBeenCalledOnce();
       expect(servicio.estado()).toBe('inactivo');
+    });
+  });
+
+  describe('proveedor real del plugin Android con proxy de Capacitor simulado', () => {
+    const escuchas = new Map<string, (dato: unknown) => void>();
+
+    beforeEach(() => {
+      escuchas.clear();
+      pluginNativo.checkPermissions.mockReset().mockResolvedValue({ receive: 'prompt' });
+      pluginNativo.requestPermissions.mockReset().mockResolvedValue({ receive: 'granted' });
+      pluginNativo.register.mockReset().mockImplementation(async () => {
+        escuchas.get('registration')?.({ value: 'token-fcm-de-prueba' });
+      });
+      pluginNativo.unregister.mockReset().mockResolvedValue(undefined);
+      pluginNativo.addListener.mockReset().mockImplementation(async (evento: string, respuesta: (dato: unknown) => void) => {
+        escuchas.set(evento, respuesta);
+        return { remove: async () => { escuchas.delete(evento); } };
+      });
+    });
+
+    it('resuelve un objeto plano sin then y delega permisos, registro, anulación y ambos listeners', async () => {
+      const cargar = TestBed.inject(PUSH_ANDROID_PLUGIN);
+      const adaptador = await cargar();
+      expect(adaptador).not.toHaveProperty('then');
+      expect(await adaptador.checkPermissions()).toEqual({ receive: 'prompt' });
+      expect(await adaptador.requestPermissions()).toEqual({ receive: 'granted' });
+      await adaptador.register();
+      await adaptador.unregister();
+      const registrado = vi.fn();
+      const error = vi.fn();
+      const escuchaRegistro = await adaptador.addListener('registration', registrado);
+      const escuchaError = await adaptador.addListener('registrationError', error);
+      escuchas.get('registration')?.({ value: 'token-fcm-de-prueba' });
+      escuchas.get('registrationError')?.({ message: 'fallo' });
+      expect(registrado).toHaveBeenCalledWith({ value: 'token-fcm-de-prueba' });
+      expect(error).toHaveBeenCalledWith({ message: 'fallo' });
+      await escuchaRegistro.remove();
+      await escuchaError.remove();
+      expect(pluginNativo.checkPermissions).toHaveBeenCalledOnce();
+      expect(pluginNativo.requestPermissions).toHaveBeenCalledOnce();
+      expect(pluginNativo.register).toHaveBeenCalledOnce();
+      expect(pluginNativo.unregister).toHaveBeenCalledOnce();
+      expect(pluginNativo.addListener.mock.calls.map(([evento]) => evento)).toEqual(['registration', 'registrationError']);
+    });
+
+    it('activa con el proxy que lanza al leer then sin tocarlo y envía el value del registro como token FCM', async () => {
+      const peticiones = vi.spyOn(globalThis, 'fetch').mockImplementation(async (entrada: RequestInfo | URL, opciones?: RequestInit) => {
+        if (String(entrada).endsWith('/devices/fcm') && opciones?.method === 'POST') return simular({ id: 'dispositivo-1' });
+        if (entrada === '/api/notificaciones/beams-token') return simular({ token: tokenBeams() });
+        if (String(entrada).endsWith('/devices/fcm/dispositivo-1/user') && opciones?.method === 'PUT') return simular({});
+        throw new Error('ruta_no_esperada');
+      });
+      const consola = vi.spyOn(console, 'log');
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: SesionService, useValue: sesion },
+          { provide: PUSH_BEAMS_INSTANCE_ID, useValue: 'instancia-de-prueba' },
+          { provide: PUSH_BEAMS_NATIVO, useValue: true },
+          { provide: PUSH_ANDROID_PLATAFORMA, useValue: () => true },
+        ],
+      });
+      const servicio = TestBed.inject(PushBeamsService);
+      await servicio.activar();
+      expect(servicio.estado()).toBe('activo');
+      expect(pluginNativo.addListener.mock.calls.map(([evento]) => evento)).toEqual(['registration', 'registrationError']);
+      expect(pluginNativo.register).toHaveBeenCalledOnce();
+      expect(peticiones).toHaveBeenCalledTimes(3);
+      expect(JSON.parse(String(peticiones.mock.calls[0][1]?.body)).token).toBe('token-fcm-de-prueba');
+      expect(peticiones.mock.calls[2][1]?.headers).toEqual({ Authorization: `Bearer ${tokenBeams()}` });
+      expect(JSON.stringify(consola.mock.calls)).not.toContain('token-fcm-de-prueba');
     });
   });
 

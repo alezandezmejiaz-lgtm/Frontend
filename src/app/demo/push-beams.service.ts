@@ -52,7 +52,18 @@ export const PUSH_ANDROID_PLATAFORMA = new InjectionToken<() => boolean>('PUSH_A
 });
 export const PUSH_ANDROID_PLUGIN = new InjectionToken<() => Promise<PluginPushAndroid>>('PUSH_ANDROID_PLUGIN', {
   providedIn: 'root',
-  factory: () => async () => (await import('@capacitor/push-notifications')).PushNotifications as unknown as PluginPushAndroid,
+  factory: () => async () => {
+    const { PushNotifications } = await import('@capacitor/push-notifications');
+    return {
+      checkPermissions: () => PushNotifications.checkPermissions(),
+      requestPermissions: () => PushNotifications.requestPermissions(),
+      register: () => PushNotifications.register(),
+      unregister: () => PushNotifications.unregister(),
+      addListener: (evento, respuesta) => evento === 'registration'
+        ? PushNotifications.addListener('registration', respuesta as (dato: { value: string }) => void)
+        : PushNotifications.addListener('registrationError', respuesta as (dato: { error: string }) => void),
+    } satisfies PluginPushAndroid;
+  },
 });
 export const PUSH_BEAMS_COMPATIBLE = new InjectionToken<() => boolean>('PUSH_BEAMS_COMPATIBLE', {
   providedIn: 'root', factory: () => navegadorCompatible,
