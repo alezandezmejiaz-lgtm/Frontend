@@ -144,6 +144,20 @@ describe('PedidosService · contrato Rev. 4', () => {
     expect(fetchDoble.mock.calls[0][1]?.headers).toBeUndefined();
   });
 
+  it('revalida negocio con ETag, deduplica consultas simultáneas y conserva el dato ante 304', async () => {
+    const fetchDoble = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ direccion: 'Junín', telefono: null }), {
+        status: 200, headers: { ETag: '"negocio-1"' },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    const api = TestBed.inject(PedidosService);
+    const primera = await Promise.all([api.informacionNegocio(), api.informacionNegocio()]);
+    expect(primera[0]).toEqual(primera[1]);
+    expect(fetchDoble).toHaveBeenCalledTimes(1);
+    expect(await api.informacionNegocio()).toEqual(primera[0]);
+    expect(fetchDoble.mock.calls[1][1]).toMatchObject({ cache: 'no-cache', headers: { 'If-None-Match': '"negocio-1"' } });
+  });
+
   it('E17 identifica pedido ya existente sin inventar un nuevo pedido', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(simular({ pedido_existente: pedido }));
     expect(await TestBed.inject(PedidosService).cotizar([{ id_producto: '12', cantidad: 2 }], c.token)).toEqual({ pedido_existente: pedido });

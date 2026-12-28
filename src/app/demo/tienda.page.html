@@ -84,7 +84,7 @@
           Precio: mayor a menor
         </button>
       </nav>
-      <button type="button" class="enlace" (click)="cargar(busquedaCatalogo(), false, estado() === 'listo')">Actualizar catálogo</button>
+      <button type="button" class="enlace" (click)="actualizarCatalogo()">Actualizar catálogo</button>
       @if (avisoCatalogo()) { <p role="status">{{ avisoCatalogo() }}</p> }
       @switch (estado()) {
         @case ('cargando') {

@@ -11,6 +11,7 @@ import { CarritoService } from './carrito.service';
 import { NotificacionesService, NotificacionError, type Notificacion } from './notificaciones.service';
 import { PushBeamsService } from './push-beams.service';
 import { CatalogoPublicoService, CatalogoError, type Categoria, type ProductoPublico } from './catalogo-publico.service';
+import { EventosCatalogoService, type AvisoCatalogo } from './eventos-catalogo.service';
 import { SoporteService, SoporteError, type SolicitudSoporte, type DetalleSolicitud, type EstadoSoporte } from './soporte.service';
 import { ComprobanteCompresionService, type ModoPreparacion, type ResultadoPreparacion } from './comprobante-compresion.service';
 import { AsistentesService, AsistenteError, ASISTENTES_IDS, LIMITE_MENSAJE_ASISTENTE, MAXIMO_BYTES_AUDIO, MAXIMO_DURACION_VOZ_MS, grabacionVozDisponible, mensajeAsistenteValido, tipoGrabacionSoportado, type AsistenteId } from './asistentes.service';
@@ -61,6 +62,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   private readonly carritoLocal = inject(CarritoService);
   private readonly notificacionesApi = inject(NotificacionesService);
   private readonly catalogoPublico = inject(CatalogoPublicoService);
+  private readonly eventosCatalogo = inject(EventosCatalogoService);
   private readonly push = inject(PushBeamsService);
   readonly estadoPush = this.push.estado;
   private readonly soporteApi = inject(SoporteService);
@@ -246,7 +248,12 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   private texto = '';
   private solicitud = 0;
-  private ultimaCargaCatalogo = 0;
+  private vistaActiva = true;
+  private revalidacionCatalogo: Promise<void> | null = null;
+  private desuscribirEventos: (() => void) | null = null;
+  private recargaCatalogoPendiente = false;
+  private consultaCategorias = 0;
+  private destruido = false;
   private reloj: ReturnType<typeof setInterval> | null = null;
   private instanteCotizacion = 0;
   private vigenciaInicial = 0;
@@ -282,20 +289,59 @@ export class TiendaPage implements OnInit, OnDestroy {
   ultimoIdSoporte = '';
   guardada: CompraGuardada | null = null;
 
-  private readonly alVolver = () => {
-    if (document.visibilityState === 'visible') this.refrescarCatalogoSiVencido();
-  };
-
   ionViewWillEnter(): void {
-    this.refrescarCatalogoSiVencido();
+    this.vistaActiva = true;
+    this.eventosCatalogo.activar(this.recibirEvento, true);
+    void this.refrescarCatalogo();
   }
 
-  private refrescarCatalogoSiVencido(): void {
-    if (this.vista() !== 'catalogo' || this.estado() === 'cargando' ||
-        this.ultimaCargaCatalogo && Date.now() - this.ultimaCargaCatalogo <= 30_000) return;
-    void this.cargar(this.texto, false, this.estado() === 'listo');
-    void this.cargarDestacados();
-    void this.cargarCategorias();
+  ionViewWillLeave(): void {
+    this.vistaActiva = false;
+    this.eventosCatalogo.activar(this.recibirEvento, false);
+  }
+
+  private readonly recibirEvento = (aviso: AvisoCatalogo): void => {
+    if (!this.vistaActiva || document.visibilityState === 'hidden') return;
+    const vista = this.vista();
+    if (aviso === 'negocio' || aviso === 'sondeo') {
+      if (aviso === 'negocio' || vista === 'ayuda') void this.refrescarNegocio();
+    }
+    if (aviso === 'catalogo' || aviso === 'sondeo') {
+      if (vista === 'catalogo') void this.refrescarCatalogo();
+      else if (vista === 'detalle') void this.cargarDetalleProducto(this.ultimoIdDetalle, true);
+      else if (vista === 'carrito') void this.revalidarCarrito();
+    }
+  };
+
+  private async refrescarNegocio(): Promise<void> {
+    if (this.vista() === 'ayuda') await this.cargarInformacionAyuda(true);
+    else await this.pedidos.informacionNegocio();
+  }
+
+  private refrescarCatalogo(): Promise<void> {
+    if (!this.vistaActiva || document.visibilityState === 'hidden' || this.vista() !== 'catalogo') return Promise.resolve();
+    if (this.revalidacionCatalogo) {
+      this.recargaCatalogoPendiente = true;
+      return this.revalidacionCatalogo;
+    }
+    const sujeto = this.sesion.sujeto;
+    const solicitud = Promise.all([
+      this.cargar(this.busquedaCatalogo(), false, this.estado() === 'listo', true),
+      this.cargarCategorias(),
+      this.cargarDestacados(),
+      ...(sujeto && (!this.carritoRecuperado || this.carrito().length) ? [this.revalidarCarrito()] : []),
+    ]).then(() => undefined);
+    this.revalidacionCatalogo = solicitud;
+    const liberar = () => {
+      if (this.revalidacionCatalogo !== solicitud) return;
+      this.revalidacionCatalogo = null;
+      if (this.recargaCatalogoPendiente) {
+        this.recargaCatalogoPendiente = false;
+        void this.refrescarCatalogo();
+      }
+    };
+    void solicitud.then(liberar, liberar);
+    return solicitud;
   }
 
   constructor() {
@@ -305,12 +351,11 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   ngOnInit(): void {
-    document.addEventListener('visibilitychange', this.alVolver);
+    this.desuscribirEventos = this.eventosCatalogo.suscribir(this.recibirEvento);
+    this.eventosCatalogo.activar(this.recibirEvento, true);
     const sujeto = this.sesion.sujeto;
     this.sujetoCompra = sujeto;
-    void this.cargar();
-    void this.cargarDestacados();
-    void this.cargarCategorias();
+    void this.refrescarCatalogo();
     if (sujeto) void this.cargarContadorNoLeidas();
     if (sujeto) void this.push.iniciar();
     if (sujeto) void this.revalidarCarrito();
@@ -331,7 +376,12 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
-    document.removeEventListener('visibilitychange', this.alVolver);
+    this.destruido = true;
+    this.vistaActiva = false;
+    this.eventosCatalogo.activar(this.recibirEvento, false);
+    this.desuscribirEventos?.();
+    this.consultaCategorias++;
+    this.solicitud++;
     this.consultaPedidos++;
     this.consultaDetalle++;
     this.consultaDatosBancarios++;
@@ -459,7 +509,11 @@ export class TiendaPage implements OnInit, OnDestroy {
   verCatalogo(): void {
     if (this.procesando()) return;
     this.vista.set('catalogo');
-    this.refrescarCatalogoSiVencido();
+    void this.refrescarCatalogo();
+  }
+
+  actualizarCatalogo(): void {
+    void this.refrescarCatalogo();
   }
 
   verCuenta(): void {
@@ -899,21 +953,21 @@ export class TiendaPage implements OnInit, OnDestroy {
     void this.cargarSoporte(1);
   }
 
-  async cargarInformacionAyuda(): Promise<void> {
+  async cargarInformacionAyuda(enSegundoPlano = false): Promise<void> {
     const actual = ++this.consultaInformacionAyuda;
-    this.cargandoInformacionAyuda.set(true);
-    this.avisoInformacionAyuda.set('');
+    if (!enSegundoPlano) this.cargandoInformacionAyuda.set(true);
+    if (!enSegundoPlano) this.avisoInformacionAyuda.set('');
     try {
       const informacion = await this.pedidos.informacionNegocio();
       if (actual !== this.consultaInformacionAyuda) return;
-      this.informacionAyuda.set(informacion);
+      if (informacion && JSON.stringify(informacion) !== JSON.stringify(this.informacionAyuda())) this.informacionAyuda.set(informacion);
       if (!informacion) this.avisoInformacionAyuda.set('No se pudo consultar la información del negocio. Inténtelo de nuevo.');
     } catch {
       if (actual !== this.consultaInformacionAyuda) return;
-      this.informacionAyuda.set(null);
+      if (!enSegundoPlano) this.informacionAyuda.set(null);
       this.avisoInformacionAyuda.set('No se pudo consultar la información del negocio. Inténtelo de nuevo.');
     } finally {
-      if (actual === this.consultaInformacionAyuda) this.cargandoInformacionAyuda.set(false);
+      if (actual === this.consultaInformacionAyuda && !enSegundoPlano) this.cargandoInformacionAyuda.set(false);
     }
   }
 
@@ -1365,13 +1419,22 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   async cargarCategorias(): Promise<void> {
     if (this.cargandoCategorias()) return;
+    const actual = ++this.consultaCategorias;
+    const sujeto = this.sesion.sujeto;
     this.cargandoCategorias.set(true);
     this.avisoCategorias.set('');
     try {
-      this.categoriasPublicas.set(await this.catalogoPublico.listarCategorias());
+      const categorias = await this.catalogoPublico.listarCategorias();
+      if (actual !== this.consultaCategorias || sujeto !== this.sesion.sujeto) return;
+      if (JSON.stringify(categorias) !== JSON.stringify(this.categoriasPublicas())) this.categoriasPublicas.set(categorias);
+      if (this.categoriaId() && !categorias.some((c) => c.id_categoria === this.categoriaId())) {
+        this.categoriaId.set(null);
+        void this.cargar(this.texto, false, this.estado() === 'listo');
+      }
     } catch {
-      this.avisoCategorias.set('No se pudieron cargar las categorías.');
-    } finally { this.cargandoCategorias.set(false); }
+      if (actual === this.consultaCategorias && sujeto === this.sesion.sujeto)
+        this.avisoCategorias.set('No se pudieron cargar las categorías.');
+    } finally { if (actual === this.consultaCategorias) this.cargandoCategorias.set(false); }
   }
 
   buscarConRebote(texto: string): void {
@@ -1486,39 +1549,53 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   async cargarDestacados(): Promise<void> {
     const actual = ++this.consultaDestacados;
+    const sujeto = this.sesion.sujeto;
     try {
       const productos = await this.catalogoPublico.listarDestacados();
-      if (actual === this.consultaDestacados) this.destacados.set(productos.map((p) => this.convertirProducto(p)));
+      if (actual === this.consultaDestacados && sujeto === this.sesion.sujeto) {
+        const convertidos = productos.map((p) => this.convertirProducto(p));
+        if (JSON.stringify(convertidos) !== JSON.stringify(this.destacados())) this.destacados.set(convertidos);
+      }
     } catch {
-      if (actual === this.consultaDestacados && !this.destacados().length) this.destacados.set([]);
+      if (actual === this.consultaDestacados && sujeto === this.sesion.sujeto && !this.destacados().length) this.destacados.set([]);
     }
   }
 
-  async cargar(texto = this.texto, agregarPagina = false, enSegundoPlano = false): Promise<void> {
+  async cargar(texto = this.texto, agregarPagina = false, enSegundoPlano = false, conservarPaginas = false): Promise<void> {
     this.texto = texto;
-    this.busquedaCatalogo.set(texto);
+    if (!enSegundoPlano) this.busquedaCatalogo.set(texto);
     const actual = ++this.solicitud;
     const sujeto = this.sesion.sujeto;
     const pagina = agregarPagina ? this.paginaCatalogo() + 1 : 1;
     if (!enSegundoPlano) this.estado.set('cargando');
     this.avisoCatalogo.set('');
     try {
-      const respuesta = await this.catalogoPublico.listarProductos({
+      const filtros = {
         ...(texto ? { q: texto } : {}),
         ...(this.categoriaId() ? { categoria: this.categoriaId()! } : {}),
         ...(this.soloDisponibles() ? { disponible: true } : {}),
         ...(this.orden() !== 'original' ? { orden: this.orden() === 'precio-asc' ? 'precio_asc' as const : 'precio_desc' as const } : {}),
-        pagina, limite: 20,
-      });
+      };
+      let respuesta = await this.catalogoPublico.listarProductos({ ...filtros, pagina, limite: 20 });
+      const lista = [...respuesta.datos];
+      let ultimaPagina = respuesta.paginacion.pagina;
+      if (conservarPaginas && !agregarPagina) {
+        const hasta = Math.min(this.paginaCatalogo(), Math.ceil(respuesta.paginacion.total / 20));
+        while (ultimaPagina < hasta) {
+          if (actual !== this.solicitud || sujeto !== this.sesion.sujeto) return;
+          respuesta = await this.catalogoPublico.listarProductos({ ...filtros, pagina: ++ultimaPagina, limite: 20 });
+          lista.push(...respuesta.datos);
+        }
+      }
       if (actual !== this.solicitud || sujeto !== this.sesion.sujeto) return;
-      const convertidos = respuesta.datos.map((p) => this.convertirProducto(p));
-      this.productos.set(agregarPagina ? [...this.productos(), ...convertidos] : convertidos);
-      this.paginaCatalogo.set(respuesta.paginacion.pagina);
+      const convertidos = lista.map((p) => this.convertirProducto(p));
+      const siguientes = agregarPagina ? [...this.productos(), ...convertidos] : convertidos;
+      if (JSON.stringify(siguientes) !== JSON.stringify(this.productos())) this.productos.set(siguientes);
+      this.paginaCatalogo.set(ultimaPagina);
       this.totalCatalogo.set(respuesta.paginacion.total);
       this.estado.set('listo');
-      this.ultimaCargaCatalogo = Date.now();
     } catch (error) {
-      if (actual !== this.solicitud) return;
+      if (actual !== this.solicitud || sujeto !== this.sesion.sujeto) return;
       const mensaje = error instanceof CatalogoError && error.estado === 400 ? 'Búsqueda no válida: use solo letras y números (máximo 40).' :
         error instanceof CatalogoError ? `El servicio respondió con error ${error.estado}.` : 'No se pudo conectar con el servicio.';
       if (enSegundoPlano) this.avisoCatalogo.set(`${mensaje} Se muestran los últimos datos cargados.`);
@@ -1696,6 +1773,7 @@ export class TiendaPage implements OnInit, OnDestroy {
       this.avisoCompra.set('Consulta la compra anterior antes de iniciar otra.');
       return;
     }
+    if (!revisarAnterior && this.vista() === 'carrito') await this.revalidarCarrito();
     const detalles = this.carrito().map((l) => ({ id_producto: String(l.producto.id), cantidad: l.cantidad }));
     let entrega: { modalidad_entrega: 'domicilio'; id_direccion: string } | undefined;
     if (revisarAnterior && this.guardada) {
@@ -1924,14 +2002,15 @@ export class TiendaPage implements OnInit, OnDestroy {
           !Number.isFinite(actual.precio) || actual.precio < 0) return [];
       return [{ producto: actual, cantidad: Math.min(l.cantidad, actual.stock) }];
     });
-    this.carrito.set(actualizadas);
+    const cambio = JSON.stringify(actualizadas) !== JSON.stringify(anteriores);
+    if (cambio) this.carrito.set(actualizadas);
     if (actualizadas.length !== anteriores.length || actualizadas.some((l, i) =>
         l.producto.id !== anteriores[i].producto.id || l.cantidad !== anteriores[i].cantidad)) {
       this.avisoCarrito.set('Se actualizó el carrito: productos agotados o retirados y cantidades sin stock se ajustaron. Revisa precios y cantidades antes de cotizar.');
       if (this.modificacionCarrito !== null && !this.carritoLocal.guardar(this.sesion.sujeto,
           actualizadas.map((l) => ({ id_producto: l.producto.id, cantidad: l.cantidad })), this.modificacionCarrito))
         this.avisoCarrito.set('Se ajustó el carrito, pero no se pudo guardar el cambio en este dispositivo.');
-    }
+    } else if (cambio) this.avisoCarrito.set('Los precios o existencias del carrito cambiaron. Revisa el subtotal orientativo antes de cotizar.');
   }
 
   private async obtenerProductosPorIds(ids: number[]): Promise<Producto[] | null> {
@@ -1948,6 +2027,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   async revalidarCarrito(): Promise<void> {
     if (this.revalidandoCarrito) return;
     const sujeto = this.sesion.sujeto;
+    const lineasAnteriores = this.carrito().map((l) => ({ id: l.producto.id, cantidad: l.cantidad }));
     this.revalidandoCarrito = true;
     try {
       if (!this.carritoRecuperado) {
@@ -1958,7 +2038,12 @@ export class TiendaPage implements OnInit, OnDestroy {
         if (!lectura.lineas.length) return;
         const productos = await this.obtenerProductosPorIds(lectura.lineas.map((l) => l.id_producto));
         if (sujeto !== this.sesion.sujeto) return;
-        if (productos === null) { this.avisoCarrito.set('No se pudo revisar el carrito con el servidor. Vuelva a intentarlo.'); return; }
+        if (productos === null) {
+          this.carritoRecuperado = false;
+          this.avisoCarrito.set('No se pudo revisar el carrito con el servidor. Vuelva a intentarlo.');
+          return;
+        }
+        if (JSON.stringify(lineasAnteriores) !== JSON.stringify(this.carrito().map((l) => ({ id: l.producto.id, cantidad: l.cantidad })))) return;
         const paraCarrito = productos.map((p) => ({ id: p.id, precio: p.precio, disponible: p.disponible, stock: p.stock }));
         const recuperado = this.carritoLocal.revalidar(lectura.lineas, paraCarrito);
         const porId = new Map(productos.map((p) => [p.id, p]));
@@ -1979,6 +2064,7 @@ export class TiendaPage implements OnInit, OnDestroy {
       const productos = await this.obtenerProductosPorIds(this.carrito().map((l) => l.producto.id));
       if (sujeto !== this.sesion.sujeto) return;
       if (productos === null) { this.avisoCarrito.set('No se pudo revisar el carrito con el servidor. Vuelva a intentarlo.'); return; }
+      if (JSON.stringify(lineasAnteriores) !== JSON.stringify(this.carrito().map((l) => ({ id: l.producto.id, cantidad: l.cantidad })))) return;
       this.ajustarCarrito(productos);
     } finally { this.revalidandoCarrito = false; }
   }
@@ -1994,29 +2080,30 @@ export class TiendaPage implements OnInit, OnDestroy {
     void this.cargarDetalleProducto(id);
   }
 
-  async cargarDetalleProducto(id: number): Promise<void> {
+  async cargarDetalleProducto(id: number, enSegundoPlano = false): Promise<void> {
     const actual = ++this.consultaDetalleProducto;
     this.ultimoIdDetalle = id;
-    this.cargandoDetalleProducto.set(true);
-    this.avisoDetalleProducto.set('');
+    if (!enSegundoPlano) this.cargandoDetalleProducto.set(true);
+    if (!enSegundoPlano) this.avisoDetalleProducto.set('');
     try {
       const detalle = await this.catalogoPublico.obtenerProducto(String(id));
       if (actual !== this.consultaDetalleProducto) return;
-      this.detalleProducto.set(this.convertirProducto(detalle));
+      const producto = this.convertirProducto(detalle);
+      if (JSON.stringify(producto) !== JSON.stringify(this.detalleProducto())) this.detalleProducto.set(producto);
     } catch (error) {
       if (actual !== this.consultaDetalleProducto) return;
-      this.detalleProducto.set(null);
+      if (!enSegundoPlano || error instanceof CatalogoError && error.estado === 404) this.detalleProducto.set(null);
       this.avisoDetalleProducto.set(error instanceof CatalogoError && error.estado === 404
-        ? 'Producto no encontrado.'
+        ? enSegundoPlano ? 'Este producto ya no está disponible.' : 'Producto no encontrado.'
         : 'No se pudo consultar el producto. Inténtelo de nuevo.');
     } finally {
-      if (actual === this.consultaDetalleProducto) this.cargandoDetalleProducto.set(false);
+      if (actual === this.consultaDetalleProducto && !enSegundoPlano) this.cargandoDetalleProducto.set(false);
     }
   }
 
   volverDelDetalle(): void {
     this.vista.set('catalogo');
-    this.refrescarCatalogoSiVencido();
+    void this.refrescarCatalogo();
     const origen = this.origenDetalleProducto;
     this.origenDetalleProducto = null;
     afterNextRender(() => origen?.focus(), { injector: this.injector });

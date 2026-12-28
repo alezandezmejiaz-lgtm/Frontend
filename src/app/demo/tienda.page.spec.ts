@@ -9,6 +9,7 @@ import { DireccionesService } from '../cuenta/direcciones.service';
 import { CarritoService } from './carrito.service';
 import { NotificacionesService, NotificacionError } from './notificaciones.service';
 import { CatalogoPublicoService, CatalogoError, type ProductoPublico } from './catalogo-publico.service';
+import { EventosCatalogoService, type AvisoCatalogo } from './eventos-catalogo.service';
 import { PushBeamsService, type EstadoPush } from './push-beams.service';
 import { SoporteService, SoporteError } from './soporte.service';
 import { By } from '@angular/platform-browser';
@@ -34,6 +35,11 @@ describe('TiendaPage · retiro y efectivo', () => {
   const direccionesApi = { listar: vi.fn(), guardar: vi.fn(), cobertura: vi.fn() };
   const notificacionesApi = { listar: vi.fn(), marcarLeida: vi.fn(), marcarTodas: vi.fn(), eliminar: vi.fn() };
   const catalogoApi = { listarCategorias: vi.fn(), listarProductos: vi.fn(), listarDestacados: vi.fn(), obtenerProducto: vi.fn() };
+  let recibirEvento: (aviso: AvisoCatalogo) => void = () => undefined;
+  const eventosApi = { suscribir: vi.fn((recibir: (aviso: AvisoCatalogo) => void) => {
+    recibirEvento = recibir;
+    return () => undefined;
+  }), activar: vi.fn() };
   const estadoPushDoble = signal<EstadoPush>('no_configurado');
   const pushApi = { estado: estadoPushDoble.asReadonly(), iniciar: vi.fn(), activar: vi.fn(), desactivar: vi.fn() };
   const soporteApi = { crear: vi.fn(), listar: vi.fn(), detalle: vi.fn(), responder: vi.fn() };
@@ -89,6 +95,8 @@ describe('TiendaPage · retiro y efectivo', () => {
     catalogoApi.listarProductos.mockReset().mockResolvedValue({ datos: [], paginacion: { pagina: 1, limite: 20, total: 0 } });
     catalogoApi.listarDestacados.mockReset().mockResolvedValue([]);
     catalogoApi.obtenerProducto.mockReset().mockResolvedValue(productoPublico);
+    eventosApi.suscribir.mockClear();
+    eventosApi.activar.mockClear();
     estadoPushDoble.set('no_configurado');
     pushApi.iniciar.mockReset().mockResolvedValue(undefined);
     pushApi.activar.mockReset().mockResolvedValue(undefined);
@@ -105,7 +113,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     asistentesApi.sincronizarTitular.mockReset();
     workerFabrica = () => null;
     capacidadesDoble = null;
-    TestBed.configureTestingModule({ providers: [{ provide: COMPROBANTE_WORKER, useValue: () => workerFabrica() }, { provide: COMPROBANTE_CAPACIDADES, useValue: () => capacidadesDoble }, provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }, { provide: PushBeamsService, useValue: pushApi }, { provide: SoporteService, useValue: soporteApi }, { provide: AsistentesService, useValue: asistentesApi }] });
+    TestBed.configureTestingModule({ providers: [{ provide: COMPROBANTE_WORKER, useValue: () => workerFabrica() }, { provide: COMPROBANTE_CAPACIDADES, useValue: () => capacidadesDoble }, provideRouter([]), { provide: PedidosService, useValue: servicio }, { provide: SesionService, useValue: sesion }, { provide: DireccionesService, useValue: direccionesApi }, { provide: NotificacionesService, useValue: notificacionesApi }, { provide: CatalogoPublicoService, useValue: catalogoApi }, { provide: EventosCatalogoService, useValue: eventosApi }, { provide: PushBeamsService, useValue: pushApi }, { provide: SoporteService, useValue: soporteApi }, { provide: AsistentesService, useValue: asistentesApi }] });
   });
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
 
@@ -1642,6 +1650,29 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(raiz.querySelector('header')?.textContent).toContain('Carrito (1)');
   });
 
+  it('un cambio revalida catálogo, categorías, destacados y el carrito sin perder la búsqueda', async () => {
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    pagina.buscarInmediato('ron');
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    catalogoApi.listarProductos.mockClear();
+    catalogoApi.listarCategorias.mockClear();
+    catalogoApi.listarDestacados.mockClear();
+    recibirEvento('catalogo');
+    await vi.waitFor(() => expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ q: 'ron', pagina: 1, limite: 20 }));
+    expect(pagina.busquedaCatalogo()).toBe('ron');
+    expect(catalogoApi.listarCategorias).toHaveBeenCalled();
+    expect(catalogoApi.listarDestacados).toHaveBeenCalled();
+    pagina.cambiar(producto, 1);
+    pagina.verCarrito();
+    catalogoApi.obtenerProducto.mockClear();
+    recibirEvento('sondeo');
+    await vi.waitFor(() => expect(catalogoApi.obtenerProducto).toHaveBeenCalledWith('1'));
+    expect(catalogoApi.listarProductos).toHaveBeenCalledTimes(1);
+  });
+
   it('Inicio omite la sección vacía o fallida sin bloquear catálogo y no repone respuestas antiguas', async () => {
     const fixture = TestBed.createComponent(TiendaPage);
     fixture.detectChanges();
@@ -1715,9 +1746,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('Reintentar');
   });
 
-  it('al volver del detalle y reabrir la vista solo refresca tras más de 30 s sin perder la búsqueda ni parpadear', async () => {
-    const ahora = 1_800_000_000_000;
-    vi.spyOn(Date, 'now').mockReturnValue(ahora);
+  it('los eventos refrescan sin esperar 30 s y sin perder la búsqueda ni parpadear', async () => {
     catalogoApi.listarProductos.mockResolvedValue({ datos: [productoPublico], paginacion: { pagina: 1, limite: 20, total: 1 } });
     const fixture = TestBed.createComponent(TiendaPage);
     fixture.detectChanges();
@@ -1726,16 +1755,11 @@ describe('TiendaPage · retiro y efectivo', () => {
     pagina.buscarInmediato('ron');
     await vi.waitFor(() => expect(pagina.productos()).toEqual([producto]));
     catalogoApi.listarProductos.mockClear();
-    pagina.verDetalleProducto(1);
-    vi.mocked(Date.now).mockReturnValue(ahora + 30_000);
-    pagina.volverDelDetalle();
     expect(catalogoApi.listarProductos).not.toHaveBeenCalled();
     let resolver!: (valor: { datos: ProductoPublico[]; paginacion: { pagina: number; limite: number; total: number } }) => void;
     catalogoApi.listarProductos.mockReturnValueOnce(new Promise((resolve) => { resolver = resolve; }));
-    pagina.verDetalleProducto(1);
-    vi.mocked(Date.now).mockReturnValue(ahora + 30_001);
-    pagina.volverDelDetalle();
-    expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ q: 'ron', pagina: 1, limite: 20 });
+    recibirEvento('catalogo');
+    await vi.waitFor(() => expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ q: 'ron', pagina: 1, limite: 20 }));
     expect(pagina.estado()).toBe('listo');
     expect(pagina.productos()).toEqual([producto]);
     fixture.detectChanges();
@@ -1751,9 +1775,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     pagina.ionViewWillEnter();
     expect(catalogoApi.listarProductos).not.toHaveBeenCalled();
     pagina.verCatalogo();
-    expect(catalogoApi.listarProductos).not.toHaveBeenCalled();
-    vi.mocked(Date.now).mockReturnValue(ahora + 60_002);
-    pagina.ionViewWillEnter();
+    expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ q: 'ron', pagina: 1, limite: 20 });
     await vi.waitFor(() => expect(pagina.productos()[0].precio).toBe(0.1));
     expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ q: 'ron', pagina: 1, limite: 20 });
   });
@@ -1773,7 +1795,6 @@ describe('TiendaPage · retiro y efectivo', () => {
     pagina.ordenar('precio-asc');
     await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
     catalogoApi.listarProductos.mockClear().mockRejectedValueOnce(new CatalogoError(503, 'no_disponible'));
-    vi.mocked(Date.now).mockReturnValue(ahora + 30_001);
     pagina.verDetalleProducto(1);
     pagina.volverDelDetalle();
     await vi.waitFor(() => expect(pagina.avisoCatalogo()).toContain('Se muestran los últimos datos cargados.'));

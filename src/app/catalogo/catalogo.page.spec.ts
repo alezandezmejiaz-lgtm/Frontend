@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 
 import { routes } from '../app.routes';
 import { CatalogoPage } from './catalogo.page';
+import { EventosCatalogoService, type AvisoCatalogo } from '../demo/eventos-catalogo.service';
 
 const categoria = { id_categoria: '9', nombre: 'Vinos', descripcion: null, imagen_url: null };
 const disponible = {
@@ -32,9 +33,13 @@ async function esperarVista(navegador: RouterTestingHarness, texto: string): Pro
 }
 
 describe('Catálogo público conectado al Backend', () => {
+  let recibir: (aviso: AvisoCatalogo) => void = () => undefined;
   beforeEach(() => {
     vi.stubGlobal('Worker', undefined);
-    TestBed.configureTestingModule({ providers: [provideRouter(routes)] });
+    TestBed.configureTestingModule({ providers: [provideRouter(routes), {
+      provide: EventosCatalogoService,
+      useValue: { suscribir: (callback: (aviso: AvisoCatalogo) => void) => { recibir = callback; return () => undefined; }, activar: () => undefined },
+    }] });
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -129,5 +134,22 @@ describe('Catálogo público conectado al Backend', () => {
     const vista = await esperarVista(await abrirCatalogo(), '2 productos encontrados');
     expect(vista.querySelectorAll('.catalogo__producto')).toHaveLength(2);
     expect(fetchDoble.mock.calls.map(([ruta]) => String(ruta))).toContain('/api/productos?pagina=2&limite=50');
+  });
+
+  it('actualiza productos y categorías con el aviso sin borrar búsqueda ni filtros', async () => {
+    let nuevos = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (ruta) => String(ruta).includes('/categorias')
+      ? json({ datos: [categoria] })
+      : json({ datos: nuevos ? [{ ...agotado, nombre: 'Reserva nueva' }] : [disponible, agotado],
+        paginacion: { pagina: 1, limite: 50, total: nuevos ? 1 : 2 } }));
+    const navegador = await abrirCatalogo();
+    const vista = await esperarVista(navegador, '2 productos encontrados');
+    const buscar = vista.querySelector('#catalogo-busqueda') as HTMLInputElement;
+    buscar.value = 'reserva';
+    buscar.dispatchEvent(new Event('input'));
+    nuevos = true;
+    recibir('catalogo');
+    await esperarVista(navegador, 'Reserva nueva');
+    expect((vista.querySelector('#catalogo-busqueda') as HTMLInputElement).value).toBe('reserva');
   });
 });

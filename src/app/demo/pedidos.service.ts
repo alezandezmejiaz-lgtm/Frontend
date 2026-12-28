@@ -86,6 +86,8 @@ const fechaValida = (valor: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(valor
 @Injectable({ providedIn: 'root' })
 export class PedidosService {
   private readonly sesion = inject(SesionService);
+  private negocioGuardado: { etag: string; datos: InformacionNegocio } | null = null;
+  private negocioPendiente: Promise<InformacionNegocio | null> | null = null;
 
   private async solicitar(ruta: string, opciones: RequestInit = {}): Promise<{ respuesta: Response; datos: unknown }> {
     const credencial = this.sesion.capturarCredencial();
@@ -179,9 +181,21 @@ export class PedidosService {
     return { direccion: datos?.direccion ?? null, telefono: datos?.telefono ?? null };
   }
 
-  async informacionNegocio(): Promise<InformacionNegocio | null> {
+  informacionNegocio(): Promise<InformacionNegocio | null> {
+    if (this.negocioPendiente) return this.negocioPendiente;
+    const solicitud = this.revalidarNegocio();
+    this.negocioPendiente = solicitud;
+    void solicitud.finally(() => { if (this.negocioPendiente === solicitud) this.negocioPendiente = null; });
+    return solicitud;
+  }
+
+  private async revalidarNegocio(): Promise<InformacionNegocio | null> {
     try {
-      const respuesta = await fetch(apiUrl('/negocio'), { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+      const respuesta = await fetch(apiUrl('/negocio'), {
+        signal: AbortSignal.timeout(8000), cache: 'no-cache',
+        ...(this.negocioGuardado ? { headers: { 'If-None-Match': this.negocioGuardado.etag } } : {}),
+      });
+      if (respuesta.status === 304) return this.negocioGuardado?.datos ?? null;
       if (!respuesta.ok) return null;
       const datos: unknown = await respuesta.json();
       if (!objeto(datos)) return null;
@@ -189,7 +203,7 @@ export class PedidosService {
         typeof valor === 'string' && valor.trim() !== '' && [...valor].length <= 200 && !/[\p{Cc}]/u.test(valor) ? valor.trim() : null;
       const horarios = objeto(datos['horarios']) ? datos['horarios'] : null;
       const dias = horarios && Array.isArray(horarios['dias']) ? horarios['dias'] : null;
-      return {
+      const informacion: InformacionNegocio = {
         direccion: texto(datos['direccion']), telefono: texto(datos['telefono']),
         horarios: horarios && typeof horarios['zona'] === 'string' && dias ? {
           zona: horarios['zona'],
@@ -197,6 +211,9 @@ export class PedidosService {
             .map((d) => ({ dia: Number(d['dia']), abre: texto(d['abre']), cierra: texto(d['cierra']) })),
         } : null,
       };
+      const etag = respuesta.headers.get('ETag');
+      this.negocioGuardado = etag ? { etag, datos: informacion } : null;
+      return informacion;
     } catch { return null; }
   }
 

@@ -78,8 +78,8 @@ export class CatalogoExploradorComponent implements OnChanges, OnDestroy {
     for (const [id, url] of this.imagenesFallidas) {
       if (urls.get(id) !== url) this.imagenesFallidas.delete(id);
     }
-    if (cambios['productos'] || this.estado !== 'listo') this.categorias = [];
-    this.procesar();
+    if (this.estado !== 'listo') this.categorias = [];
+    this.procesar(0, !!cambios['productos'] && this.estado === 'listo' && this.resultados.length > 0);
   }
 
   ngOnDestroy(): void {
@@ -123,14 +123,19 @@ export class CatalogoExploradorComponent implements OnChanges, OnDestroy {
     this.worker = undefined;
   }
 
-  private procesar(retraso = 0): void {
+  private procesar(retraso = 0, conservarVista = false): void {
     const id = ++this.solicitudActual;
     this.cancelarTrabajo();
-    this.resultados = [];
-    this.mostrados = 24;
+    if (!conservarVista) {
+      this.resultados = [];
+      this.mostrados = 24;
+    }
     this.progreso = 0;
     this.procesando = this.estado === 'listo' && this.productos.length > 0;
-    if (!this.procesando || this.destruido) return;
+    if (!this.procesando || this.destruido) {
+      if (!this.productos.length || this.estado !== 'listo') this.resultados = [];
+      return;
+    }
 
     const solicitud: SolicitudFiltro = {
       id,
@@ -269,6 +274,11 @@ export class CatalogoExploradorComponent implements OnChanges, OnDestroy {
   }
 
   private publicar(respuesta: RespuestaFiltro): void {
+    if (this.categoria && !respuesta.categorias.includes(this.categoria)) {
+      this.categoria = '';
+      this.procesar(0, true);
+      return;
+    }
     this.resultados = respuesta.resultados;
     this.categorias = respuesta.categorias;
     this.progreso = 100;
