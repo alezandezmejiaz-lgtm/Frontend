@@ -84,16 +84,21 @@
       <h2 id="titulo-recuperacion">Recuperar acceso</h2>
       <button type="button" (click)="cerrarRecuperacion()" [disabled]="recuperando()">Cerrar ×</button>
     </div>
-    <p id="detalle-recuperacion">Solicite el código al Administrador en el local tras verificar presencialmente su identidad. El código es de uso único y dura 15 minutos.</p>
-    <form [formGroup]="formularioRecuperacion" (ngSubmit)="enviarRecuperacion()" novalidate>
+    <p id="detalle-recuperacion">{{ pasoRecuperacion() === 1 ? 'Ingrese su correo para recibir un código. También puede usar un código entregado por el Administrador en el local tras verificar presencialmente su identidad.' : 'El código es de uso único y dura 15 minutos.' }}</p>
+    <form [formGroup]="formularioRecuperacion" (ngSubmit)="pasoRecuperacion() === 1 ? solicitarCodigo() : enviarRecuperacion()" novalidate>
       <div class="campo">
         <label for="recuperacion-correo">Correo electrónico</label>
-        <input id="recuperacion-correo" type="email" formControlName="correo" maxlength="150" autocomplete="email" inputmode="email" [attr.aria-invalid]="!!errorRecuperacion('correo')" [attr.aria-describedby]="errorRecuperacion('correo') ? 'recuperacion-error-correo' : null" />
+        <input id="recuperacion-correo" type="email" formControlName="correo" maxlength="150" autocomplete="email" inputmode="email" [readOnly]="pasoRecuperacion() === 2" [attr.aria-invalid]="!!errorRecuperacion('correo')" [attr.aria-describedby]="errorRecuperacion('correo') ? 'recuperacion-error-correo' : null" />
         @if (errorRecuperacion('correo'); as mensaje) { <p id="recuperacion-error-correo" class="error" role="alert">{{ mensaje }}</p> }
       </div>
+      @if (pasoRecuperacion() === 1) {
+        <button type="submit" class="principal" [disabled]="recuperando() || esperaReenvio() > 0">{{ recuperando() ? 'Procesando · no enviar de nuevo' : esperaReenvio() ? 'Enviar código en ' + esperaReenvio() + ' s' : 'Enviar código' }}</button>
+        <button type="button" class="dialogo__enlace" (click)="usarCodigoAdministrador()" [disabled]="recuperando()">Ya tengo un código</button>
+      } @else {
       <div class="campo">
-        <label for="recuperacion-codigo">Código de restablecimiento</label>
-        <input id="recuperacion-codigo" type="text" formControlName="codigo" maxlength="512" autocomplete="off" autocapitalize="off" spellcheck="false" [attr.aria-invalid]="!!errorRecuperacion('codigo')" [attr.aria-describedby]="errorRecuperacion('codigo') ? 'recuperacion-error-codigo' : 'detalle-recuperacion'" />
+        <label for="recuperacion-codigo">Código recibido</label>
+        <input id="recuperacion-codigo" type="text" formControlName="codigo" maxlength="512" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" (input)="formatearCodigoRecibido($event)" [attr.aria-invalid]="!!errorRecuperacion('codigo')" [attr.aria-describedby]="errorRecuperacion('codigo') ? 'recuperacion-ayuda-codigo recuperacion-error-codigo' : 'recuperacion-ayuda-codigo'" />
+        <p id="recuperacion-ayuda-codigo" class="ayuda">Código de 8 caracteres del correo (XXXX-XXXX) o el código largo entregado por el Administrador.</p>
         @if (errorRecuperacion('codigo'); as mensaje) { <p id="recuperacion-error-codigo" class="error" role="alert">{{ mensaje }}</p> }
       </div>
       <div class="campo">
@@ -105,9 +110,20 @@
         <p id="recuperacion-ayuda-contrasena" class="ayuda">Entre 8 y 128 caracteres.</p>
         @if (errorRecuperacion('contrasena_nueva'); as mensaje) { <p id="recuperacion-error-contrasena" class="error" role="alert">{{ mensaje }}</p> }
       </div>
+      <div class="campo">
+        <label for="recuperacion-confirmar">Confirmar contraseña</label>
+        <div class="contrasena">
+          <input id="recuperacion-confirmar" [type]="contrasenaRecuperacionVisible() ? 'text' : 'password'" formControlName="confirmar_contrasena" minlength="8" maxlength="128" autocomplete="new-password" [attr.aria-invalid]="!!errorRecuperacion('confirmar_contrasena')" [attr.aria-describedby]="errorRecuperacion('confirmar_contrasena') ? 'recuperacion-error-confirmar' : null" />
+          <button type="button" class="contrasena__alternar" (click)="contrasenaRecuperacionVisible.set(!contrasenaRecuperacionVisible())">{{ contrasenaRecuperacionVisible() ? 'Ocultar contraseña' : 'Mostrar contraseña' }}</button>
+        </div>
+        @if (errorRecuperacion('confirmar_contrasena'); as mensaje) { <p id="recuperacion-error-confirmar" class="error" role="alert">{{ mensaje }}</p> }
+      </div>
       <button type="submit" class="principal" [disabled]="recuperando()">{{ recuperando() ? 'Procesando · no enviar de nuevo' : 'Restablecer contraseña' }}</button>
+      <button type="button" class="dialogo__enlace" (click)="solicitarCodigo()" [disabled]="recuperando() || esperaReenvio() > 0">{{ esperaReenvio() ? 'Reenviar código en ' + esperaReenvio() + ' s' : 'Reenviar código' }}</button>
+      <button type="button" class="dialogo__enlace" (click)="volverAlCorreo()" [disabled]="recuperando()">Cambiar correo</button>
+      }
     </form>
-    @if (avisoRecuperacion()) { <div class="aviso" role="status">{{ avisoRecuperacion() }}</div> }
+    <div class="aviso" role="status" aria-live="polite" aria-atomic="true" [hidden]="!avisoRecuperacion()">{{ avisoRecuperacion() }}</div>
   </dialog>
 
   @if (revelacion()) {

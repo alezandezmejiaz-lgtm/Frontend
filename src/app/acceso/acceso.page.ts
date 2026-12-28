@@ -7,7 +7,7 @@ import { AccesoError, SesionService } from './sesion.service';
 
 type Modo = 'inicio' | 'registro';
 type Campo = 'nombre' | 'nacimiento' | 'correo' | 'telefono' | 'contrasena' | 'terminos';
-type CampoRecuperacion = 'correo' | 'codigo' | 'contrasena_nueva';
+type CampoRecuperacion = 'correo' | 'codigo' | 'contrasena_nueva' | 'confirmar_contrasena';
 
 const validadoresContrasena = [Validators.required, Validators.minLength(8), Validators.maxLength(128)];
 
@@ -39,6 +39,8 @@ export class AccesoPage implements OnInit, OnDestroy {
   private readonly sesion = inject(SesionService);
   private focoPrevio?: HTMLElement;
   private temporizador?: ReturnType<typeof setTimeout>;
+  private temporizadorReenvio?: ReturnType<typeof setInterval>;
+  private reenvioHasta = 0;
   @HostBinding('class.acceso-nativo') readonly nativo = Capacitor.isNativePlatform();
   readonly revelacion = signal(false);
   readonly gifFallo = signal(false);
@@ -50,6 +52,8 @@ export class AccesoPage implements OnInit, OnDestroy {
   readonly enviado = signal(false);
   readonly recuperando = signal(false);
   readonly recuperacionEnviada = signal(false);
+  readonly pasoRecuperacion = signal<1 | 2>(1);
+  readonly esperaReenvio = signal(0);
   readonly avisoRecuperacion = signal<string | null>(null);
   readonly contrasenaRecuperacionVisible = signal(false);
 
@@ -66,6 +70,7 @@ export class AccesoPage implements OnInit, OnDestroy {
     correo: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.email, Validators.maxLength(150)] }),
     codigo: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.maxLength(512)] }),
     contrasena_nueva: new FormControl('', { nonNullable: true, validators: validadoresContrasena }),
+    confirmar_contrasena: new FormControl('', { nonNullable: true, validators: validadoresContrasena }),
   });
 
   ngOnInit(): void {
@@ -79,6 +84,7 @@ export class AccesoPage implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     clearTimeout(this.temporizador);
+    clearInterval(this.temporizadorReenvio);
     this.formulario.reset();
     this.formularioRecuperacion.reset();
   }
@@ -173,7 +179,10 @@ export class AccesoPage implements OnInit, OnDestroy {
     if (this.procesando() || this.recuperando()) return;
     this.focoPrevio = evento.currentTarget as HTMLElement;
     this.avisoRecuperacion.set(null);
+    this.pasoRecuperacion.set(1);
+    this.formularioRecuperacion.controls.correo.setValue(this.formulario.controls.correo.value);
     this.recuperacion?.nativeElement.showModal();
+    setTimeout(() => this.recuperacion?.nativeElement.querySelector<HTMLInputElement>('#recuperacion-correo')?.focus());
   }
 
   cerrarRecuperacion(): void {
@@ -184,6 +193,7 @@ export class AccesoPage implements OnInit, OnDestroy {
   restaurarFoco(): void {
     this.formularioRecuperacion.reset();
     this.recuperacionEnviada.set(false);
+    this.pasoRecuperacion.set(1);
     this.avisoRecuperacion.set(null);
     this.contrasenaRecuperacionVisible.set(false);
     this.focoPrevio?.focus();
@@ -195,21 +205,102 @@ export class AccesoPage implements OnInit, OnDestroy {
 
   errorRecuperacion(campo: CampoRecuperacion): string | null {
     const control = this.formularioRecuperacion.controls[campo];
-    if (!(control.touched || this.recuperacionEnviada()) || !control.invalid) return null;
-    if (campo === 'codigo') return 'El código no es válido o venció. Solicite uno nuevo al Administrador.';
+    if (!(control.touched || this.recuperacionEnviada())) return null;
+    if (campo === 'confirmar_contrasena' && control.value && control.value !== this.formularioRecuperacion.controls.contrasena_nueva.value) return 'Las contraseñas no coinciden.';
+    if (!control.invalid) return null;
     if (control.hasError('required')) return 'Este campo es obligatorio.';
     if (control.hasError('email')) return 'Revisa el formato del correo.';
-    if (campo === 'contrasena_nueva') return 'La contraseña debe tener entre 8 y 128 caracteres.';
+    if (campo === 'codigo') return 'Este campo es obligatorio.';
+    if (campo === 'contrasena_nueva' || campo === 'confirmar_contrasena') {
+      if (control.hasError('minlength')) return 'La contraseña debe tener al menos 8 caracteres.';
+      return 'Máximo 128 caracteres.';
+    }
     return 'Revisa los datos e inténtalo de nuevo.';
+  }
+
+  private actualizarEspera(segundos: number): void {
+    this.reenvioHasta = Date.now() + segundos * 1000;
+    clearInterval(this.temporizadorReenvio);
+    const actualizar = () => {
+      const restante = Math.max(0, Math.ceil((this.reenvioHasta - Date.now()) / 1000));
+      this.esperaReenvio.set(restante);
+      if (!restante) clearInterval(this.temporizadorReenvio);
+    };
+    actualizar();
+    if (this.esperaReenvio()) this.temporizadorReenvio = setInterval(actualizar, 1000);
+  }
+
+  async solicitarCodigo(): Promise<void> {
+    if (this.recuperando() || this.procesando() || this.esperaReenvio()) return;
+    this.avisoRecuperacion.set(null);
+    this.formularioRecuperacion.controls.correo.markAsTouched();
+    if (this.formularioRecuperacion.controls.correo.invalid) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.avisoRecuperacion.set('No se puede conectar. Compruebe la conexión y vuelva a intentarlo.');
+      return;
+    }
+    this.recuperando.set(true);
+    try {
+      await this.sesion.solicitarRecuperacion(this.formularioRecuperacion.controls.correo.value.trim());
+      this.pasoRecuperacion.set(2);
+      this.recuperacionEnviada.set(false);
+      this.limpiarSecretosRecuperacion();
+      this.actualizarEspera(60);
+      this.avisoRecuperacion.set('Si el correo está registrado, recibirá un código en unos minutos. Vigencia: 15 minutos.');
+      setTimeout(() => this.recuperacion?.nativeElement.querySelector<HTMLInputElement>('#recuperacion-codigo')?.focus());
+    } catch (error) {
+      if (error instanceof AccesoError && error.estado === 429) {
+        this.actualizarEspera(error.reintentarEnSegundos ?? 60);
+        this.avisoRecuperacion.set(`Demasiadas solicitudes. Inténtelo de nuevo en ${this.esperaReenvio()} segundos.`);
+      } else if (error instanceof AccesoError && error.estado === 400) {
+        this.avisoRecuperacion.set('Revisa el formato del correo.');
+      } else {
+        this.avisoRecuperacion.set('No se pudo enviar la solicitud. Compruebe la conexión e inténtelo de nuevo.');
+      }
+    } finally {
+      this.recuperando.set(false);
+    }
+  }
+
+  usarCodigoAdministrador(): void {
+    if (this.recuperando()) return;
+    this.formularioRecuperacion.controls.correo.markAsTouched();
+    if (this.formularioRecuperacion.controls.correo.invalid) return;
+    this.pasoRecuperacion.set(2);
+    this.avisoRecuperacion.set(null);
+    setTimeout(() => this.recuperacion?.nativeElement.querySelector<HTMLInputElement>('#recuperacion-codigo')?.focus());
+  }
+
+  volverAlCorreo(): void {
+    if (this.recuperando()) return;
+    this.limpiarSecretosRecuperacion();
+    this.recuperacionEnviada.set(false);
+    this.avisoRecuperacion.set(null);
+    this.pasoRecuperacion.set(1);
+    setTimeout(() => this.recuperacion?.nativeElement.querySelector<HTMLInputElement>('#recuperacion-correo')?.focus());
+  }
+
+  private codigoCorto(codigo: string): string | null {
+    const sinSeparadores = codigo.replace(/[\s-]/g, '');
+    return /^[0-9A-HJKMNP-TV-ZOIL]{8}$/i.test(sinSeparadores) ? sinSeparadores.toUpperCase() : null;
+  }
+
+  formatearCodigoRecibido(evento: Event): void {
+    if (typeof InputEvent !== 'undefined' && evento instanceof InputEvent && evento.isComposing) return;
+    const valor = (evento.target as HTMLInputElement).value;
+    const corto = this.codigoCorto(valor);
+    if (corto) this.formularioRecuperacion.controls.codigo.setValue(`${corto.slice(0, 4)}-${corto.slice(4)}`);
   }
 
   async enviarRecuperacion(): Promise<void> {
     if (this.recuperando() || this.procesando()) return;
     this.avisoRecuperacion.set(null);
     this.recuperacionEnviada.set(true);
-    const campos: CampoRecuperacion[] = ['correo', 'codigo', 'contrasena_nueva'];
+    if (this.pasoRecuperacion() !== 2) return;
+    const campos: CampoRecuperacion[] = ['correo', 'codigo', 'contrasena_nueva', 'confirmar_contrasena'];
     for (const campo of campos) this.formularioRecuperacion.controls[campo].markAsTouched();
-    if (campos.some((campo) => this.formularioRecuperacion.controls[campo].invalid)) return;
+    if (campos.some((campo) => this.formularioRecuperacion.controls[campo].invalid) ||
+        this.formularioRecuperacion.controls.contrasena_nueva.value !== this.formularioRecuperacion.controls.confirmar_contrasena.value) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.avisoRecuperacion.set('No se puede conectar. Compruebe la conexión y vuelva a intentarlo.');
       this.limpiarSecretosRecuperacion();
@@ -218,15 +309,29 @@ export class AccesoPage implements OnInit, OnDestroy {
     this.recuperando.set(true);
     const { correo, codigo, contrasena_nueva } = this.formularioRecuperacion.getRawValue();
     try {
-      await this.sesion.restablecer({ correo: correo.trim(), codigo: codigo.trim(), contrasena_nueva });
+      const corto = this.codigoCorto(codigo);
+      const codigoEnviado = corto ? corto.replace(/O/g, '0').replace(/[IL]/g, '1') : codigo.trim();
+      await this.sesion.restablecer({ correo: correo.trim(), codigo: codigoEnviado, contrasena_nueva });
       this.formulario.reset();
       this.modo.set('inicio');
       this.enviado.set(false);
       this.visible.set(false);
-      this.aviso.set('Su contraseña fue actualizada. Inicie sesión.');
       this.formularioRecuperacion.reset();
       this.recuperacionEnviada.set(false);
       this.recuperacion?.nativeElement.close();
+      this.aviso.set('Su contraseña fue actualizada. Iniciando sesión...');
+      this.procesando.set(true);
+      try {
+        await this.sesion.iniciar(correo.trim(), contrasena_nueva);
+        const navego = await this.router.navigateByUrl('/tienda');
+        if (!navego) throw new Error('navegacion_no_disponible');
+      } catch {
+        if (this.sesion.tieneSesion) this.sesion.invalidar();
+        this.formulario.controls.correo.setValue(correo.trim());
+        this.aviso.set('Su contraseña fue actualizada, pero no se pudo iniciar sesión automáticamente. Inicie sesión con la nueva contraseña.');
+      } finally {
+        this.procesando.set(false);
+      }
     } catch (error) {
       this.avisoRecuperacion.set(this.mensajeErrorRecuperacion(error));
     } finally {
@@ -238,6 +343,7 @@ export class AccesoPage implements OnInit, OnDestroy {
   private limpiarSecretosRecuperacion(): void {
     this.formularioRecuperacion.controls.codigo.reset();
     this.formularioRecuperacion.controls.contrasena_nueva.reset();
+    this.formularioRecuperacion.controls.confirmar_contrasena.reset();
     this.contrasenaRecuperacionVisible.set(false);
   }
 
@@ -246,8 +352,7 @@ export class AccesoPage implements OnInit, OnDestroy {
     if (error.estado === 0) return 'No se puede conectar. Compruebe la conexión y vuelva a intentarlo.';
     if (error.estado === 429) return 'Demasiados intentos. Espere unos minutos antes de volver a intentarlo.';
     if (error.estado === 503) return 'El servicio no está disponible.';
-    if (error.estado === 400 && error.codigo === 'contrasena_debil') return 'La contraseña debe tener entre 8 y 128 caracteres.';
-    if (error.estado === 400 && error.codigo === 'codigo_no_valido') return 'El código no es válido o venció. Solicite uno nuevo al Administrador.';
-    return 'No se pudo restablecer el acceso. Revise los datos o solicite un nuevo código al Administrador.';
+    if (error.estado === 400) return 'Código incorrecto o vencido. Solicite uno nuevo.';
+    return 'El servicio no está disponible.';
   }
 }

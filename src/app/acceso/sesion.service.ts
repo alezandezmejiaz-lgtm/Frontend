@@ -120,6 +120,14 @@ export class SesionService {
     if (cuerpo?.restablecido !== true) throw new AccesoError(503, 'respuesta_invalida');
   }
 
+  async solicitarRecuperacion(correo: string): Promise<void> {
+    const respuesta = await this.solicitud('recuperacion/solicitud', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ correo }),
+    });
+    const cuerpo = await respuesta.json().catch(() => null) as { solicitud?: unknown } | null;
+    if (respuesta.status !== 202 || cuerpo?.solicitud !== 'aceptada') throw new AccesoError(503, 'respuesta_invalida');
+  }
+
   private async datosDeCuenta<T>(ruta: string, opciones: RequestInit = {}): Promise<T> {
     const credencial = this.capturarCredencial();
     if (!credencial) throw new AccesoError(401, 'sesion_no_valida');
