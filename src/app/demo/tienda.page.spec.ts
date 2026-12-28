@@ -265,7 +265,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('en verificación administrativa');
   });
 
-  it('errores 413, 415, 422 y 503 de banca móvil llevan a resultado incierto sin perder el carrito ni el comprobante seleccionado', async () => {
+  it('413 de banca móvil es rechazo definitivo sin perder carrito ni comprobante seleccionado', async () => {
     const { pagina } = await hastaPago();
     pagina.seleccionarMetodoPago('banca_movil');
     await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
@@ -277,9 +277,9 @@ describe('TiendaPage · retiro y efectivo', () => {
     servicio.registrarBancaMovil.mockRejectedValueOnce(new PedidoError(413, 'archivo_demasiado_grande'));
     await pagina.registrar();
     expect(pagina.vista()).toBe('error');
-    expect(pagina.accionError()).toBe('consultar');
+    expect(pagina.accionError()).toBe('carrito');
     expect(pagina.avisoCompra()).toContain('comprobante supera');
-    expect(pagina.guardada?.fase).toBe('resultado_desconocido');
+    expect(pagina.guardada?.fase).toBe('sin_enviar');
     expect(pagina.carrito().length).toBe(1);
     expect(pagina.comprobante()).toBe(archivo);
     expect(pagina.referenciaPago()).toBe('REF-300');
@@ -493,6 +493,22 @@ describe('TiendaPage · retiro y efectivo', () => {
     await pagina.marcarTodasNotificacionesLeidas();
     expect(notificacionesApi.marcarTodas).toHaveBeenCalledOnce();
     expect(notificacionesApi.listar).toHaveBeenCalledTimes(3);
+  });
+
+  it('503 al enviar banca móvil mantiene resultado incierto y el comprobante', async () => {
+    const { pagina } = await hastaPago();
+    pagina.seleccionarMetodoPago('banca_movil');
+    await vi.waitFor(() => expect(pagina.cargandoDatosBancarios()).toBe(false));
+    pagina.referenciaPago.set('REF-300');
+    const archivo = new File(['x'], 'c.png', { type: 'image/png' });
+    pagina.seleccionarComprobante({ target: { files: [archivo], value: 'x' } } as unknown as Event);
+    await vi.waitFor(() => expect(pagina.comprobante()).toBe(archivo));
+    pagina.continuar('revision');
+    servicio.registrarBancaMovil.mockRejectedValueOnce(new PedidoError(503, 'no_disponible'));
+    await pagina.registrar();
+    expect(pagina.vista()).toBe('incierto');
+    expect(pagina.guardada?.fase).toBe('resultado_desconocido');
+    expect(pagina.comprobante()).toBe(archivo);
   });
 
   it('pide confirmación en línea, permite cancelar y elimina solo tras confirmar actualizando el contador', async () => {
@@ -1699,6 +1715,100 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('Reintentar');
   });
 
+  it('al volver del detalle y reabrir la vista solo refresca tras más de 30 s sin perder la búsqueda ni parpadear', async () => {
+    const ahora = 1_800_000_000_000;
+    vi.spyOn(Date, 'now').mockReturnValue(ahora);
+    catalogoApi.listarProductos.mockResolvedValue({ datos: [productoPublico], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    pagina.buscarInmediato('ron');
+    await vi.waitFor(() => expect(pagina.productos()).toEqual([producto]));
+    catalogoApi.listarProductos.mockClear();
+    pagina.verDetalleProducto(1);
+    vi.mocked(Date.now).mockReturnValue(ahora + 30_000);
+    pagina.volverDelDetalle();
+    expect(catalogoApi.listarProductos).not.toHaveBeenCalled();
+    let resolver!: (valor: { datos: ProductoPublico[]; paginacion: { pagina: number; limite: number; total: number } }) => void;
+    catalogoApi.listarProductos.mockReturnValueOnce(new Promise((resolve) => { resolver = resolve; }));
+    pagina.verDetalleProducto(1);
+    vi.mocked(Date.now).mockReturnValue(ahora + 30_001);
+    pagina.volverDelDetalle();
+    expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ q: 'ron', pagina: 1, limite: 20 });
+    expect(pagina.estado()).toBe('listo');
+    expect(pagina.productos()).toEqual([producto]);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>('input[aria-label="Buscar productos"]')?.value).toBe('ron');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Producto reciente');
+    const actualizado = { ...productoPublico, precio: '2.75', disponible: false, stock_maximo_compra: 0, imagen_url: '/productos/nueva.png' };
+    resolver({ datos: [actualizado], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    await vi.waitFor(() => expect(pagina.productos()[0].precio).toBe(2.75));
+    expect(pagina.productos()[0].imagenUrl).toBe('/productos/nueva.png');
+    expect(pagina.productos()[0].disponible).toBe(false);
+    catalogoApi.listarProductos.mockClear().mockResolvedValue({ datos: [productoPublico], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    pagina.vista.set('carrito');
+    pagina.ionViewWillEnter();
+    expect(catalogoApi.listarProductos).not.toHaveBeenCalled();
+    pagina.verCatalogo();
+    expect(catalogoApi.listarProductos).not.toHaveBeenCalled();
+    vi.mocked(Date.now).mockReturnValue(ahora + 60_002);
+    pagina.ionViewWillEnter();
+    await vi.waitFor(() => expect(pagina.productos()[0].precio).toBe(0.1));
+    expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ q: 'ron', pagina: 1, limite: 20 });
+  });
+
+  it('el refresco conserva los filtros y ante fallo mantiene los datos y permite actualizar manualmente', async () => {
+    const ahora = 1_800_000_000_000;
+    vi.spyOn(Date, 'now').mockReturnValue(ahora);
+    catalogoApi.listarProductos.mockResolvedValue({ datos: [productoPublico], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    const fixture = TestBed.createComponent(TiendaPage);
+    fixture.detectChanges();
+    const pagina = fixture.componentInstance;
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    pagina.seleccionarCategoriaPublica('9');
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    pagina.alternarSoloDisponibles();
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    pagina.ordenar('precio-asc');
+    await vi.waitFor(() => expect(pagina.estado()).toBe('listo'));
+    catalogoApi.listarProductos.mockClear().mockRejectedValueOnce(new CatalogoError(503, 'no_disponible'));
+    vi.mocked(Date.now).mockReturnValue(ahora + 30_001);
+    pagina.verDetalleProducto(1);
+    pagina.volverDelDetalle();
+    await vi.waitFor(() => expect(pagina.avisoCatalogo()).toContain('Se muestran los últimos datos cargados.'));
+    expect(pagina.estado()).toBe('listo');
+    expect(pagina.productos()).toEqual([producto]);
+    expect(catalogoApi.listarProductos).toHaveBeenCalledWith({ categoria: '9', disponible: true, orden: 'precio_asc', pagina: 1, limite: 20 });
+    fixture.detectChanges();
+    catalogoApi.listarProductos.mockResolvedValueOnce({ datos: [{ ...productoPublico, precio: '3.50' }], paginacion: { pagina: 1, limite: 20, total: 1 } });
+    const actualizar = [...(fixture.nativeElement as HTMLElement).querySelectorAll('button')].find((boton) => boton.textContent === 'Actualizar catálogo');
+    actualizar?.click();
+    await vi.waitFor(() => expect(pagina.productos()[0].precio).toBe(3.5));
+    expect(pagina.categoriaId()).toBe('9');
+    expect(pagina.soloDisponibles()).toBe(true);
+    expect(pagina.orden()).toBe('precio-asc');
+  });
+
+  it('los radios de retiro y domicilio tienen nombre accesible y son operables con foco de teclado', async () => {
+    const { fixture, pagina } = await abrir();
+    pagina.verCarrito();
+    fixture.detectChanges();
+    const radios = [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLInputElement>('input[name="modalidad"]')];
+    expect(radios).toHaveLength(2);
+    expect(radios.map((radio) => radio.labels?.[0]?.textContent?.trim())).toEqual(['Retiro en el local', 'Entrega a domicilio']);
+    expect(radios.every((radio) => radio.type === 'radio' && radio.tabIndex === 0)).toBe(true);
+    radios[1].focus();
+    expect(document.activeElement).toBe(radios[1]);
+    radios[1].click();
+    fixture.detectChanges();
+    expect(pagina.modalidad()).toBe('domicilio');
+    expect(radios[1].checked).toBe(true);
+    radios[0].click();
+    fixture.detectChanges();
+    expect(pagina.modalidad()).toBe('retiro');
+  });
+
   it('E1 confirmado limpia el carrito; un resultado incierto conserva las líneas y la cotización en memoria', async () => {
     const { pagina } = await abrir();
     const local = TestBed.inject(CarritoService);
@@ -1849,7 +1959,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(pagina.vista()).toBe('error');
   });
 
-  it('422 cobertura orienta al retiro sin simular pedido; 409 tras E1 incierto impide cotizar otra vez', async () => {
+  it('422 cobertura orienta al retiro sin simular pedido; 409 horario tras E1 es definitivo', async () => {
     const { pagina } = await abrir();
     pagina.vista.set('carrito');
     await pagina.seleccionarModalidad('domicilio');
@@ -1871,8 +1981,8 @@ describe('TiendaPage · retiro y efectivo', () => {
     const anterior = servicio.cotizar.mock.calls.length;
     pagina.elegirRetiro();
     await pagina.cotizar();
-    expect(servicio.cotizar.mock.calls.length).toBe(anterior);
-    expect(pagina.guardada?.fase).toBe('resultado_desconocido');
+    expect(servicio.cotizar.mock.calls.length).toBe(anterior + 1);
+    expect(pagina.guardada?.fase).toBe('sin_enviar');
   });
 
   it('bloquea doble envío, registra 201 pendiente y 200 idempotente sin declararlo confirmado', async () => {
@@ -1926,13 +2036,13 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(pagina.vista()).toBe('error');
     expect(pagina.carrito()).toHaveLength(1);
     expect(pagina.cotizacion()).not.toBeNull();
-    expect(pagina.guardada).not.toBeNull();
+    expect(pagina.guardada?.fase).toBe('sin_enviar');
     expect(pagina.pedido()).toBeNull();
     const texto = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(texto).toContain('Su carrito y su compra se conservan.');
     expect(texto).not.toMatch(/omitir|saltar|simular|documento|fecha de nacimiento|Bloqueo informativo/i);
-    servicio.cotizar.mockResolvedValueOnce({ cotizacion: { ...cotizacion, identidad_compra: 'heredada' } });
-    await pagina.resolverCompra();
+    pagina.accion();
+    await pagina.cotizar();
     pagina.continuar('retiro');
     pagina.continuar('pago');
     pagina.continuar('revision');
@@ -1940,6 +2050,26 @@ describe('TiendaPage · retiro y efectivo', () => {
     await pagina.registrar();
     expect(pagina.avisoCompra()).toContain('fuera de horario');
     expect(pagina.pedido()).toBeNull();
+  });
+
+  it('rechazo definitivo de edad o stock no deja compra incierta y cierra sesión sin consultar E17 ni advertir', async () => {
+    for (const codigo of ['edad_no_verificada', 'stock_insuficiente']) {
+      const { pagina } = await abrir();
+      servicio.registrar.mockRejectedValueOnce(new PedidoError(422, codigo));
+      await pagina.registrar();
+      expect(pagina.guardada?.fase).toBe('sin_enviar');
+      expect(TestBed.inject(EstadoCompra).leer('1')?.fase).toBe('sin_enviar');
+      const consultas = servicio.cotizar.mock.calls.length;
+      const listados = servicio.listar.mock.calls.length;
+      vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+      await pagina.cerrarSesion();
+      expect(pagina.confirmarCierre()).toBe(false);
+      expect(servicio.cotizar).toHaveBeenCalledTimes(consultas);
+      expect(servicio.listar).toHaveBeenCalledTimes(listados);
+      expect(TestBed.inject(EstadoCompra).leer('1')).toBeNull();
+      expect(sesion.cerrar).toHaveBeenCalledOnce();
+      sesion.cerrar.mockClear();
+    }
   });
 
   it('422 edad_no_verificada muestra solo los datos de contacto que entrega el servidor y no menciona los nulos', async () => {
@@ -1987,21 +2117,18 @@ describe('TiendaPage · retiro y efectivo', () => {
     await pagina.registrar();
     expect(pagina.accionError()).toBe('acceso');
     expect(pagina.avisoCompra()).toContain('sesión venció');
-    expect(TestBed.inject(EstadoCompra).leer('1')).toEqual({ fase: 'resultado_desconocido', token: cotizacion.token });
-    servicio.cotizar.mockResolvedValueOnce({ cotizacion: { ...cotizacion, identidad_compra: 'heredada' } });
-    await pagina.resolverCompra();
-    pagina.continuar('retiro');
-    pagina.continuar('pago');
-    pagina.continuar('revision');
+    expect(TestBed.inject(EstadoCompra).leer('1')).toBeNull();
+    const { pagina: segunda } = await abrir();
     servicio.registrar.mockRejectedValueOnce(new PedidoError(429, 'demasiados_intentos', undefined, 10));
-    await pagina.registrar();
-    expect(pagina.avisoCompra()).toContain('Demasiados intentos');
-    expect(pagina.pedido()).toBeNull();
+    await segunda.registrar();
+    expect(segunda.avisoCompra()).toContain('Demasiados intentos');
+    expect(segunda.guardada?.fase).toBe('sin_enviar');
+    expect(segunda.pedido()).toBeNull();
   });
 
-  it('DP-31: un 409 mutable no habilita otra identidad mientras otra solicitud confirma después', async () => {
+  it('DP-31: un 503 no habilita otra identidad mientras otra solicitud confirma después', async () => {
     const { pagina } = await abrir();
-    servicio.registrar.mockRejectedValueOnce(new PedidoError(409, 'producto_no_disponible'));
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(503, 'no_disponible'));
     await pagina.registrar();
     expect(pagina.guardada?.fase).toBe('resultado_desconocido');
     pagina.carrito.set([{ producto: { id: 1, nombre: 'Producto ficticio', marca: null, descripcion: null, categoria: 'Prueba', idCategoria: '9', presentacion: 'Unidad', precio: 12.5, disponible: true, stock: 2, imagenUrl: null }, cantidad: 2 }]);
@@ -2010,7 +2137,7 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(pagina.vista()).toBe('incierto');
     expect(pagina.guardada?.id_pedido).toBeUndefined();
     expect(pagina.procesando()).toBe(false);
-    // La otra solicitud termina COMMIT después de nuestro 409: E17 con la identidad previa la encuentra.
+    // La otra solicitud termina COMMIT después de nuestro 503: E17 con la identidad previa la encuentra.
     servicio.cotizar.mockResolvedValueOnce({ pedido_existente: pedido });
     await pagina.resolverCompra();
     expect(servicio.listar).toHaveBeenCalledTimes(2);
@@ -2020,9 +2147,9 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(servicio.registrar).toHaveBeenCalledTimes(1);
   });
 
-  it('DP-31: si E17 no encuentra el COMMIT, solo permite reenviar la identidad heredada', async () => {
+  it('DP-31: tras 503, si E17 no encuentra el COMMIT, solo permite reenviar la identidad heredada', async () => {
     const { pagina } = await abrir();
-    servicio.registrar.mockRejectedValueOnce(new PedidoError(409, 'fuera_de_horario'));
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(503, 'no_disponible'));
     await pagina.registrar();
     const heredada = { ...cotizacion, token: 'nueva.firma', identidad_compra: 'heredada' };
     servicio.cotizar.mockResolvedValueOnce({ cotizacion: heredada });
@@ -2145,15 +2272,15 @@ describe('TiendaPage · retiro y efectivo', () => {
     expect(localStorage.length + sessionStorage.length).toBe(0);
   });
 
-  it('401 permite reautenticar mismo titular sin recarga; cambiar titular elimina el token', async () => {
+  it('401 definitivo elimina la compra; cambiar titular no restaura el token', async () => {
     const { pagina } = await abrir();
     servicio.registrar.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
     await pagina.registrar();
     const estado = TestBed.inject(EstadoCompra);
-    expect(estado.leer('1')).toEqual({ token: cotizacion.token, fase: 'resultado_desconocido' });
+    expect(estado.leer('1')).toBeNull();
     const nueva = TestBed.createComponent(TiendaPage).componentInstance;
     nueva.ngOnInit();
-    expect(nueva.guardada).toEqual({ token: cotizacion.token, fase: 'resultado_desconocido' });
+    expect(nueva.guardada).toBeNull();
     nueva.ngOnDestroy();
     estado.vincular('2'); // Equivale a perfil Usuario verificado por SesionService.
     expect(estado.leer('2')).toBeNull();
@@ -2191,7 +2318,7 @@ describe('TiendaPage · retiro y efectivo', () => {
   it('401 E17 tras E1 incierto conserva solo fase y token, sin observaciones', async () => {
     const { pagina } = await abrir();
     pagina.observaciones.set('Dato privado');
-    servicio.registrar.mockRejectedValueOnce(new PedidoError(409, 'fuera_de_horario'));
+    servicio.registrar.mockRejectedValueOnce(new PedidoError(503, 'no_disponible'));
     await pagina.registrar();
     servicio.cotizar.mockRejectedValueOnce(new PedidoError(401, 'sesion_no_valida'));
     await pagina.resolverCompra();

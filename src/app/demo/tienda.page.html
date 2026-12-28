@@ -40,7 +40,7 @@
         </section>
       }
       <form (submit)="$event.preventDefault(); buscarInmediato(buscador.value)">
-        <input #buscador type="search" placeholder="Buscar productos" aria-label="Buscar productos" maxlength="40" (input)="buscarConRebote(buscador.value)" />
+        <input #buscador type="search" placeholder="Buscar productos" aria-label="Buscar productos" maxlength="40" [value]="busquedaCatalogo()" (input)="buscarConRebote(buscador.value)" />
         <button type="submit">Buscar</button>
       </form>
       @if (avisoCategorias()) { <p class="advertencia" role="status">{{ avisoCategorias() }}</p> }
@@ -84,6 +84,8 @@
           Precio: mayor a menor
         </button>
       </nav>
+      <button type="button" class="enlace" (click)="cargar(busquedaCatalogo(), false, estado() === 'listo')">Actualizar catálogo</button>
+      @if (avisoCatalogo()) { <p role="status">{{ avisoCatalogo() }}</p> }
       @switch (estado()) {
         @case ('cargando') {
           <p role="status">Cargando catálogo…</p>
@@ -263,7 +265,7 @@
         <fieldset>
           <legend>Modalidad de entrega</legend>
           <label><input type="radio" name="modalidad" [checked]="modalidad() === 'retiro'" (change)="seleccionarModalidad('retiro')" /> Retiro en el local</label>
-          <label><input type="radio" name="modalidad" [checked]="modalidad() === 'domicilio'" (change)="seleccionarModalidad('domicilio')" /> Domicilio</label>
+          <label><input type="radio" name="modalidad" [checked]="modalidad() === 'domicilio'" (change)="seleccionarModalidad('domicilio')" /> Entrega a domicilio</label>
         </fieldset>
         @if (modalidad() === 'domicilio') {
           <label for="direccion-pedido">Dirección guardada con ubicación</label>

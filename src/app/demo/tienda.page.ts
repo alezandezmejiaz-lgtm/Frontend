@@ -85,6 +85,8 @@ export class TiendaPage implements OnInit, OnDestroy {
   readonly categoriaId = signal<string | null>(null);
   readonly cargandoCategorias = signal(false);
   readonly avisoCategorias = signal('');
+  readonly avisoCatalogo = signal('');
+  readonly busquedaCatalogo = signal('');
   readonly paginaCatalogo = signal(1);
   readonly totalCatalogo = signal(0);
   readonly detalleProducto = signal<Producto | null>(null);
@@ -244,6 +246,7 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   private texto = '';
   private solicitud = 0;
+  private ultimaCargaCatalogo = 0;
   private reloj: ReturnType<typeof setInterval> | null = null;
   private instanteCotizacion = 0;
   private vigenciaInicial = 0;
@@ -280,8 +283,20 @@ export class TiendaPage implements OnInit, OnDestroy {
   guardada: CompraGuardada | null = null;
 
   private readonly alVolver = () => {
-    if (document.visibilityState === 'visible') void this.cargar();
+    if (document.visibilityState === 'visible') this.refrescarCatalogoSiVencido();
   };
+
+  ionViewWillEnter(): void {
+    this.refrescarCatalogoSiVencido();
+  }
+
+  private refrescarCatalogoSiVencido(): void {
+    if (this.vista() !== 'catalogo' || this.estado() === 'cargando' ||
+        this.ultimaCargaCatalogo && Date.now() - this.ultimaCargaCatalogo <= 30_000) return;
+    void this.cargar(this.texto, false, this.estado() === 'listo');
+    void this.cargarDestacados();
+    void this.cargarCategorias();
+  }
 
   constructor() {
     effect(() => {
@@ -444,8 +459,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   verCatalogo(): void {
     if (this.procesando()) return;
     this.vista.set('catalogo');
-    void this.cargar();
-    void this.cargarDestacados();
+    this.refrescarCatalogoSiVencido();
   }
 
   verCuenta(): void {
@@ -1361,6 +1375,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   buscarConRebote(texto: string): void {
+    this.busquedaCatalogo.set(texto);
     if (this.busquedaTimer) clearTimeout(this.busquedaTimer);
     this.busquedaTimer = setTimeout(() => {
       this.busquedaTimer = null;
@@ -1369,6 +1384,7 @@ export class TiendaPage implements OnInit, OnDestroy {
   }
 
   buscarInmediato(texto: string): void {
+    this.busquedaCatalogo.set(texto);
     if (this.busquedaTimer) { clearTimeout(this.busquedaTimer); this.busquedaTimer = null; }
     void this.cargar(texto);
   }
@@ -1470,21 +1486,22 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   async cargarDestacados(): Promise<void> {
     const actual = ++this.consultaDestacados;
-    this.destacados.set([]);
     try {
       const productos = await this.catalogoPublico.listarDestacados();
       if (actual === this.consultaDestacados) this.destacados.set(productos.map((p) => this.convertirProducto(p)));
     } catch {
-      if (actual === this.consultaDestacados) this.destacados.set([]);
+      if (actual === this.consultaDestacados && !this.destacados().length) this.destacados.set([]);
     }
   }
 
-  async cargar(texto = this.texto, agregarPagina = false): Promise<void> {
+  async cargar(texto = this.texto, agregarPagina = false, enSegundoPlano = false): Promise<void> {
     this.texto = texto;
+    this.busquedaCatalogo.set(texto);
     const actual = ++this.solicitud;
     const sujeto = this.sesion.sujeto;
     const pagina = agregarPagina ? this.paginaCatalogo() + 1 : 1;
-    this.estado.set('cargando');
+    if (!enSegundoPlano) this.estado.set('cargando');
+    this.avisoCatalogo.set('');
     try {
       const respuesta = await this.catalogoPublico.listarProductos({
         ...(texto ? { q: texto } : {}),
@@ -1499,11 +1516,13 @@ export class TiendaPage implements OnInit, OnDestroy {
       this.paginaCatalogo.set(respuesta.paginacion.pagina);
       this.totalCatalogo.set(respuesta.paginacion.total);
       this.estado.set('listo');
+      this.ultimaCargaCatalogo = Date.now();
     } catch (error) {
       if (actual !== this.solicitud) return;
-      if (error instanceof CatalogoError && error.estado === 400) this.fallar('Búsqueda no válida: use solo letras y números (máximo 40).');
-      else if (error instanceof CatalogoError) this.fallar(`El servicio respondió con error ${error.estado}.`);
-      else this.fallar('No se pudo conectar con el servicio.');
+      const mensaje = error instanceof CatalogoError && error.estado === 400 ? 'Búsqueda no válida: use solo letras y números (máximo 40).' :
+        error instanceof CatalogoError ? `El servicio respondió con error ${error.estado}.` : 'No se pudo conectar con el servicio.';
+      if (enSegundoPlano) this.avisoCatalogo.set(`${mensaje} Se muestran los últimos datos cargados.`);
+      else this.fallar(mensaje);
     }
   }
 
@@ -1771,9 +1790,10 @@ export class TiendaPage implements OnInit, OnDestroy {
         this.vista.set('incierto');
         this.avisoCompra.set('No sabemos si se registró el pedido. Consulta antes de intentar otra compra; no hay cola offline.');
       } else if (error instanceof PedidoError) {
-        // Incluso un 409 mutable puede adelantarse al COMMIT de otra solicitud (DP-31).
-        try { this.guardar({ cotizacion, fase: 'resultado_desconocido', observaciones: this.observaciones() }); } catch { /* Se conserva enviando. */ }
-        this.problema(error, 'consultar', true);
+        // La identidad de la compra no se libera hasta recibir un rechazo HTTP definitivo (DP-31).
+        try { this.guardar({ cotizacion, fase: 'sin_enviar', observaciones: this.observaciones() }); }
+        catch { /* Se conserva enviando. */ this.vista.set('incierto'); this.avisoCompra.set('No se pudo conservar el estado de la compra. No la repitas sin consultar al servidor.'); return; }
+        this.problema(error, 'carrito');
       } else {
         this.vista.set('incierto');
         this.avisoCompra.set('No se pudo conservar el estado de la compra. No la repitas sin consultar al servidor.');
@@ -1787,7 +1807,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     this.vista.set('error');
   }
 
-  private problema(error: unknown, porDefecto: 'carrito' | 'consultar' | 'revision', protegerCompra = false): void {
+  private problema(error: unknown, porDefecto: 'carrito' | 'consultar' | 'revision'): void {
     if (!(error instanceof PedidoError)) { this.mostrarError('No se pudo procesar la respuesta. Inténtalo más tarde.', porDefecto); return; }
     if (error.codigo === 'sesion_reemplazada') {
       // Nunca guardar la cotización anterior bajo la cuenta nueva ni mostrar pedidos ajenos.
@@ -1847,8 +1867,7 @@ export class TiendaPage implements OnInit, OnDestroy {
     const mensaje = error.codigo === 'horario_no_configurado' && (this.cotizacion()?.modalidad_entrega === 'domicilio' || this.modalidad() === 'domicilio')
       ? 'Domicilio no está disponible por falta de horario configurado. Puede elegir retiro.'
       : codigos[error.codigo] ?? 'No se pudo registrar el pedido. Consulta antes de repetir.';
-    this.mostrarError(mensaje,
-      protegerCompra ? (error.estado === 401 ? 'acceso' : 'consultar') : corregirCarrito.includes(error.codigo) ? 'carrito' : accion);
+    this.mostrarError(mensaje, corregirCarrito.includes(error.codigo) ? 'carrito' : accion);
   }
 
   async resolverCompra(): Promise<void> {
@@ -1997,6 +2016,7 @@ export class TiendaPage implements OnInit, OnDestroy {
 
   volverDelDetalle(): void {
     this.vista.set('catalogo');
+    this.refrescarCatalogoSiVencido();
     const origen = this.origenDetalleProducto;
     this.origenDetalleProducto = null;
     afterNextRender(() => origen?.focus(), { injector: this.injector });
