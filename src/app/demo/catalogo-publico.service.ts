@@ -63,12 +63,31 @@ const productoValido = (valor: unknown): valor is ProductoPublico =>
 
 @Injectable({ providedIn: 'root' })
 export class CatalogoPublicoService {
-  private async solicitar(ruta: string): Promise<unknown> {
+  private readonly respuestas = new Map<string, { etag: string; datos: unknown }>();
+  private readonly pendientes = new Map<string, Promise<unknown>>();
+
+  private solicitar(ruta: string): Promise<unknown> {
+    const pendiente = this.pendientes.get(ruta);
+    if (pendiente) return pendiente;
+    const solicitud = this.revalidar(ruta).finally(() => this.pendientes.delete(ruta));
+    this.pendientes.set(ruta, solicitud);
+    return solicitud;
+  }
+
+  private async revalidar(ruta: string): Promise<unknown> {
+    const anterior = this.respuestas.get(ruta);
     let respuesta: Response;
     try {
-      respuesta = await fetch(apiUrl(`/${ruta}`), { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+      respuesta = await fetch(apiUrl(`/${ruta}`), {
+        signal: AbortSignal.timeout(8000), cache: 'no-cache',
+        ...(anterior ? { headers: { 'If-None-Match': anterior.etag } } : {}),
+      });
     } catch {
       throw new CatalogoError(0, 'sin_conexion');
+    }
+    if (respuesta.status === 304) {
+      if (anterior) return anterior.datos;
+      throw new CatalogoError(503, 'respuesta_invalida');
     }
     let datos: unknown;
     try { datos = await respuesta.json(); } catch {
@@ -79,6 +98,12 @@ export class CatalogoPublicoService {
       const cuerpo = objeto(datos) ? datos : {};
       throw new CatalogoError(respuesta.status, typeof cuerpo.error === 'string' ? cuerpo.error : 'error');
     }
+    const etag = respuesta.headers.get('ETag');
+    if (etag) {
+      this.respuestas.delete(ruta);
+      this.respuestas.set(ruta, { etag, datos });
+      if (this.respuestas.size > 100) this.respuestas.delete(this.respuestas.keys().next().value!);
+    } else this.respuestas.delete(ruta);
     return datos;
   }
 
